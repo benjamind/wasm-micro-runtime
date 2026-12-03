@@ -266,6 +266,8 @@ type2str(uint8 type)
         return "funcref";
     else if (type == VALUE_TYPE_EXTERNREF)
         return "externref";
+    else if (IS_EXNREF_TYPE(type))
+        return "exnref";
     else
         return "unknown type";
 }
@@ -283,6 +285,7 @@ is_32bit_type(uint8 type)
         /* For reference types, we use uint32 index to represent
            the funcref and externref */
         || type == VALUE_TYPE_FUNCREF || type == VALUE_TYPE_EXTERNREF
+        || IS_EXNREF_TYPE(type)
 #endif
     )
         return true;
@@ -1005,8 +1008,8 @@ load_init_expr(WASMModule *module, const uint8 **p_buf, const uint8 *buf_end,
                 uint8 type1;
                 CHECK_BUF(p, p_end, 1);
                 type1 = read_uint8(p);
-                if (type1 != VALUE_TYPE_FUNCREF
-                    && type1 != VALUE_TYPE_EXTERNREF) {
+                if (type1 != VALUE_TYPE_FUNCREF && type1 != VALUE_TYPE_EXTERNREF
+                    && !IS_EXNREF_TYPE(type1)) {
                     set_error_buf(error_buf, error_buf_size,
                                   "invalid reference type");
                     goto fail;
@@ -2770,8 +2773,8 @@ wasm_loader_resolve_tag(const char *module_name, const char *tag_name,
     }
 
     /* check function type */
-    if (!wasm_type_equal(expected_tag_type, tag->tag_type, module->types,
-                         module->type_count)) {
+    if (!wasm_type_equal(expected_tag_type, (const WASMType *)tag->tag_type,
+                         module->types, module->type_count)) {
         LOG_DEBUG("%s.%s failed the type check", module_name, tag_name);
         set_error_buf(error_buf, error_buf_size, "incompatible import type");
         return NULL;
@@ -2869,6 +2872,7 @@ load_table_import(const uint8 **p_buf, const uint8 *buf_end,
     if (VALUE_TYPE_FUNCREF != declare_elem_type
 #if WASM_ENABLE_REF_TYPES != 0
         && VALUE_TYPE_EXTERNREF != declare_elem_type
+        && !IS_EXNREF_TYPE(declare_elem_type)
 #endif
     ) {
         set_error_buf(error_buf, error_buf_size, "incompatible import type");
@@ -3224,8 +3228,13 @@ load_tag_import(const uint8 **p_buf, const uint8 *buf_end,
 
     /* check, that the type of the declared tag returns void */
     if (declare_tag_type->result_count != 0) {
+#if WASM_ENABLE_EXCE_HANDLING_SPEC != 0
+        /* message expected by the spec test tag.wast */
+        set_error_buf(error_buf, error_buf_size, "non-empty tag result type");
+#else
         set_error_buf(error_buf, error_buf_size,
                       "tag type signature does not return void");
+#endif
 
         goto fail;
     }
@@ -3241,7 +3250,7 @@ load_tag_import(const uint8 **p_buf, const uint8 *buf_end,
              */
             uint32 linked_tag_index = 0;
             WASMTag *linked_tag = wasm_loader_resolve_tag(
-                sub_module_name, tag_name, declare_tag_type,
+                sub_module_name, tag_name, (const WASMType *)declare_tag_type,
                 &linked_tag_index /* out */, error_buf, error_buf_size);
             if (linked_tag) {
                 tag->import_module = sub_module;
@@ -3396,6 +3405,7 @@ load_table(const uint8 **p_buf, const uint8 *buf_end, WASMModule *module,
     if (VALUE_TYPE_FUNCREF != table->table_type.elem_type
 #if WASM_ENABLE_REF_TYPES != 0
         && VALUE_TYPE_EXTERNREF != table->table_type.elem_type
+        && !IS_EXNREF_TYPE(table->table_type.elem_type)
 #endif
     ) {
         set_error_buf(error_buf, error_buf_size, "incompatible import type");
@@ -7367,6 +7377,10 @@ wasm_loader_unload(WASMModule *module)
 #if WASM_ENABLE_FAST_INTERP != 0
                 if (module->functions[i]->code_compiled)
                     wasm_runtime_free(module->functions[i]->code_compiled);
+#if WASM_ENABLE_EXCE_HANDLING_SPEC != 0
+                if (module->functions[i]->eh_records)
+                    wasm_runtime_free(module->functions[i]->eh_records);
+#endif
                 if (module->functions[i]->consts)
                     wasm_runtime_free(module->functions[i]->consts);
 #endif
@@ -8494,6 +8508,14 @@ typedef struct BranchBlock {
      * pop any type of value directly without decreasing stack top pointer
      * and stack cell num. */
     bool is_stack_polymorphic;
+
+#if WASM_ENABLE_EXCE_HANDLING_SPEC != 0 && WASM_ENABLE_FAST_INTERP != 0
+    /* try_table: the catch clause vector in the input bytecode, and the
+       compiled handler record (second pass only) */
+    uint8 *catches_start;
+    uint8 *catches_end;
+    uint8 *eh_record;
+#endif
 } BranchBlock;
 
 typedef struct WASMLoaderContext {
@@ -8835,7 +8857,7 @@ wasm_loader_ctx_init(WASMFunction *func, char *error_buf, uint32 error_buf_size)
         goto fail;
     loader_ctx->frame_csp_boundary = loader_ctx->frame_csp_bottom + 8;
 
-#if WASM_ENABLE_EXCE_HANDLING != 0
+#if WASM_ENABLE_EXCE_HANDLING != 0 || WASM_ENABLE_EXCE_HANDLING_SPEC != 0
     func->exception_handler_count = 0;
 #endif
 
@@ -11337,6 +11359,274 @@ fail:
 }
 #endif /* end of WASM_ENABLE_EXCE_HANDLING != 0 */
 
+#if WASM_ENABLE_EXCE_HANDLING_SPEC != 0
+#define CATCH_KIND_CATCH 0x00
+#define CATCH_KIND_CATCH_REF 0x01
+#define CATCH_KIND_CATCH_ALL 0x02
+#define CATCH_KIND_CATCH_ALL_REF 0x03
+
+static WASMFuncType *
+get_tag_func_type(const WASMModule *module, uint32 tag_index)
+{
+    if (tag_index < module->import_tag_count)
+        return module->import_tags[tag_index].u.tag.tag_type;
+    return module->tags[tag_index - module->import_tag_count]->tag_type;
+}
+
+/*
+ * Validate the catch clauses of a try_table. Labels are resolved against the
+ * control stack *before* the try_table's own frame is pushed: the try_table
+ * label is not visible to its catch clauses.
+ *
+ * A clause delivers to its label:
+ *   catch x l          -> params(x)
+ *   catch_ref x l      -> params(x) ++ [exnref]
+ *   catch_all l        -> []
+ *   catch_all_ref l    -> [exnref]
+ * which must equal the label's types (results, or params for a loop).
+ */
+static bool
+check_try_table_catches(WASMModule *module, WASMLoaderContext *loader_ctx,
+                        uint8 **p_buf, uint8 *buf_end, char *error_buf,
+                        uint32 error_buf_size)
+{
+    uint8 *p = *p_buf, *p_end = buf_end;
+    uint32 catch_count, i, j;
+#if WASM_ENABLE_GC != 0
+    /* catch_ref and catch_all_ref deliver a (ref exn) */
+    WASMRefType exn_ref_type = { 0 };
+    exn_ref_type.ref_ht_common.ref_type = REF_TYPE_HT_NON_NULLABLE;
+    exn_ref_type.ref_ht_common.nullable = false;
+    exn_ref_type.ref_ht_common.heap_type = HEAP_TYPE_EXN;
+#endif
+
+    read_leb_uint32(p, p_end, catch_count);
+
+    for (i = 0; i < catch_count; i++) {
+        uint8 kind;
+        uint32 tag_index = 0, depth, label_arity, value_count = 0;
+        uint8 *label_types = NULL;
+        WASMFuncType *tag_type = NULL;
+        BranchBlock *target;
+#if WASM_ENABLE_GC != 0
+        WASMRefTypeMap *label_reftype_maps = NULL;
+        uint32 label_reftype_map_count = 0, label_map_idx = 0, tag_map_idx = 0;
+#endif
+
+        CHECK_BUF(p, p_end, 1);
+        kind = read_uint8(p);
+        if (kind > CATCH_KIND_CATCH_ALL_REF) {
+            set_error_buf(error_buf, error_buf_size, "invalid catch clause");
+            goto fail;
+        }
+
+        if (kind == CATCH_KIND_CATCH || kind == CATCH_KIND_CATCH_REF) {
+            read_leb_uint32(p, p_end, tag_index);
+            if (tag_index >= module->import_tag_count + module->tag_count) {
+                snprintf(error_buf, error_buf_size, "unknown tag %" PRIu32,
+                         tag_index);
+                goto fail;
+            }
+            tag_type = get_tag_func_type(module, tag_index);
+            value_count = tag_type->param_count;
+        }
+        if (kind == CATCH_KIND_CATCH_REF || kind == CATCH_KIND_CATCH_ALL_REF)
+            value_count++;
+
+        read_leb_uint32(p, p_end, depth);
+        if (loader_ctx->csp_num < depth + 1) {
+            set_error_buf(error_buf, error_buf_size, "unknown label");
+            goto fail;
+        }
+        target = loader_ctx->frame_csp - depth - 1;
+
+#if WASM_ENABLE_GC == 0
+        if (target->label_type == LABEL_TYPE_LOOP)
+            label_arity =
+                block_type_get_param_types(&target->block_type, &label_types);
+        else
+            label_arity =
+                block_type_get_result_types(&target->block_type, &label_types);
+#else
+        if (target->label_type == LABEL_TYPE_LOOP)
+            label_arity = block_type_get_param_types(
+                &target->block_type, &label_types, &label_reftype_maps,
+                &label_reftype_map_count);
+        else
+            label_arity = block_type_get_result_types(
+                &target->block_type, &label_types, &label_reftype_maps,
+                &label_reftype_map_count);
+#endif
+
+        if (label_arity != value_count)
+            goto type_mismatch;
+        for (j = 0; j < value_count; j++) {
+#if WASM_ENABLE_GC == 0
+            uint8 expected = (tag_type && j < tag_type->param_count)
+                                 ? tag_type->types[j]
+                                 : VALUE_TYPE_EXNREF;
+            if (label_types[j] != expected)
+                goto type_mismatch;
+#else
+            /* the delivered value must be a subtype of the label's */
+            uint8 type, label_type = label_types[j];
+            WASMRefType *ref_type = NULL, *label_ref_type = NULL;
+
+            if (tag_type && j < tag_type->param_count) {
+                type = tag_type->types[j];
+                if (wasm_is_type_multi_byte_type(type)) {
+                    bh_assert(tag_map_idx < tag_type->ref_type_map_count);
+                    ref_type = tag_type->ref_type_maps[tag_map_idx++].ref_type;
+                }
+            }
+            else {
+                type = REF_TYPE_HT_NON_NULLABLE;
+                ref_type = &exn_ref_type;
+            }
+            if (wasm_is_type_multi_byte_type(label_type)) {
+                bh_assert(label_map_idx < label_reftype_map_count);
+                label_ref_type = label_reftype_maps[label_map_idx++].ref_type;
+            }
+            if (!wasm_reftype_is_subtype_of(type, ref_type, label_type,
+                                            label_ref_type, module->types,
+                                            module->type_count))
+                goto type_mismatch;
+#endif
+        }
+    }
+
+    *p_buf = p;
+    return true;
+type_mismatch:
+    set_error_buf(error_buf, error_buf_size, "type mismatch");
+fail:
+    return false;
+}
+
+#if WASM_ENABLE_FAST_INTERP != 0
+/*
+ * Emit the handler record of a try_table, right after its EXT_OP_TRY_TABLE
+ * label. Layout (the interpreter skips it with `size` when executing):
+ *
+ *   uint32 size          bytes from `end` to the end of the record
+ *   ptr    end           compiled address of the try_table's end (patched)
+ *   uint32 catch_count
+ *   per clause:
+ *     uint32 kind        CATCH_KIND_*
+ *     uint32 tag_index   (0 for catch_all kinds)
+ *     uint32 value_count values delivered to the label
+ *     uint32 base        the label's stack base: operand stack slots in
+ *     uint32 stack_end   [base, stack_end) are dead once the handler
+ *                        branches to the label (stack_end is where the
+ *                        preserved locals start)
+ *     per value: uint32 cell_num, int16 dst_offset; with GC the top bit
+ *                of cell_num (EH_RECORD_VALUE_IS_REF) marks a reference
+ *     ptr    target      compiled address of the label (patched if forward)
+ *
+ * The body of the try_table, and therefore the protected range, starts right
+ * after the record and ends at `end`. Destination offsets are computed the
+ * same way wasm_loader_emit_br_info computes them for a br to that label.
+ */
+static bool
+emit_try_table_record(WASMModule *module, WASMLoaderContext *loader_ctx,
+                      char *error_buf, uint32 error_buf_size)
+{
+    BranchBlock *try_block = loader_ctx->frame_csp - 1;
+    uint8 *p = try_block->catches_start, *p_end = try_block->catches_end;
+    uint8 *size_field = loader_ctx->p_code_compiled;
+    uint32 catch_count, i, j;
+
+    emit_uint32(loader_ctx, 0); /* size, fixed up below */
+
+    if (loader_ctx->p_code_compiled)
+        try_block->eh_record = loader_ctx->p_code_compiled;
+    if (!add_label_patch_to_list(try_block, PATCH_END,
+                                 loader_ctx->p_code_compiled, error_buf,
+                                 error_buf_size))
+        return false;
+    wasm_loader_emit_ptr(loader_ctx, NULL); /* end, patched at end */
+
+    /* the clauses were validated by check_try_table_catches */
+    read_leb_uint32(p, p_end, catch_count);
+    emit_uint32(loader_ctx, catch_count);
+
+    for (i = 0; i < catch_count; i++) {
+        uint8 kind = *p++;
+        uint32 tag_index = 0, depth, value_count = 0;
+        WASMFuncType *tag_type = NULL;
+        BranchBlock *target;
+        uint16 dynamic_offset;
+
+        if (kind == CATCH_KIND_CATCH || kind == CATCH_KIND_CATCH_REF) {
+            read_leb_uint32(p, p_end, tag_index);
+            tag_type = get_tag_func_type(module, tag_index);
+            value_count = tag_type->param_count;
+        }
+        if (kind == CATCH_KIND_CATCH_REF || kind == CATCH_KIND_CATCH_ALL_REF)
+            value_count++;
+        read_leb_uint32(p, p_end, depth);
+        /* the try_table frame is already pushed, labels resolve outside it */
+        target = loader_ctx->frame_csp - depth - 2;
+
+        emit_uint32(loader_ctx, kind);
+        emit_uint32(loader_ctx, tag_index);
+        emit_uint32(loader_ctx, value_count);
+
+        dynamic_offset = target->label_type == LABEL_TYPE_LOOP
+                             ? target->start_dynamic_offset
+                             : target->dynamic_offset;
+        emit_uint32(loader_ctx, dynamic_offset);
+        /* in the second pass, max_dynamic_offset is final from the first
+           pass, and the preserved locals are allocated from it up */
+        emit_uint32(loader_ctx, (uint32)loader_ctx->max_dynamic_offset);
+        for (j = 0; j < value_count; j++) {
+            uint8 type = (tag_type && j < tag_type->param_count)
+                             ? tag_type->types[j]
+                             : VALUE_TYPE_EXNREF;
+            uint32 cell_num = wasm_value_type_cell_num(type);
+#if WASM_ENABLE_GC != 0
+            if (wasm_is_type_reftype(type))
+                emit_uint32(loader_ctx, cell_num | EH_RECORD_VALUE_IS_REF);
+            else
+#endif
+                emit_uint32(loader_ctx, cell_num);
+            emit_operand(loader_ctx, (int16)dynamic_offset);
+            dynamic_offset += cell_num;
+        }
+        /* the handler writes these slots, which the operand stack may not
+           have reached yet: count them in the frame's stack size */
+        if (dynamic_offset > loader_ctx->max_dynamic_offset) {
+            if (dynamic_offset >= INT16_MAX) {
+                set_error_buf(error_buf, error_buf_size,
+                              "fast interpreter offset overflow");
+                return false;
+            }
+            loader_ctx->max_dynamic_offset = (int16)dynamic_offset;
+        }
+
+        if (target->label_type == LABEL_TYPE_LOOP) {
+            wasm_loader_emit_ptr(loader_ctx, target->code_compiled);
+        }
+        else {
+            if (!add_label_patch_to_list(target, PATCH_END,
+                                         loader_ctx->p_code_compiled, error_buf,
+                                         error_buf_size))
+                return false;
+            wasm_loader_emit_ptr(loader_ctx, NULL);
+        }
+    }
+
+    if (size_field) {
+        STORE_U32(size_field, (uint32)(loader_ctx->p_code_compiled
+                                       - (size_field + sizeof(uint32))));
+    }
+    return true;
+fail:
+    return false;
+}
+#endif /* end of WASM_ENABLE_FAST_INTERP != 0 */
+#endif /* end of WASM_ENABLE_EXCE_HANDLING_SPEC != 0 */
+
 static bool
 check_block_stack(WASMLoaderContext *loader_ctx, BranchBlock *block,
                   char *error_buf, uint32 error_buf_size)
@@ -11919,6 +12209,14 @@ re_scan:
         p = func->code;
         func->code_compiled = loader_ctx->p_code_compiled;
         func->code_compiled_size = loader_ctx->code_compiled_size;
+#if WASM_ENABLE_EXCE_HANDLING_SPEC != 0
+        func->eh_record_count = 0;
+        if (func->exception_handler_count > 0
+            && !(func->eh_records = loader_malloc(
+                     sizeof(uint8 *) * (uint64)func->exception_handler_count,
+                     error_buf, error_buf_size)))
+            goto fail;
+#endif
 
         if (loader_ctx->i64_const_num > 0) {
             int64 *i64_consts_old = loader_ctx->i64_consts;
@@ -12061,6 +12359,9 @@ re_scan:
             }
             case WASM_OP_BLOCK:
             case WASM_OP_LOOP:
+#if WASM_ENABLE_EXCE_HANDLING_SPEC != 0
+            case WASM_OP_TRY_TABLE:
+#endif
 #if WASM_ENABLE_EXCE_HANDLING != 0
             case WASM_OP_TRY:
                 if (opcode == WASM_OP_TRY) {
@@ -12258,8 +12559,32 @@ re_scan:
 #endif
                     }
                 }
-                PUSH_CSP(LABEL_TYPE_BLOCK + (opcode - WASM_OP_BLOCK),
-                         block_type, p);
+#if WASM_ENABLE_EXCE_HANDLING_SPEC != 0
+                if (opcode == WASM_OP_TRY_TABLE) {
+                    uint8 *catches_start = p;
+                    /* catch clauses follow the block type and resolve their
+                       labels outside the try_table */
+                    if (!check_try_table_catches(module, loader_ctx, &p, p_end,
+                                                 error_buf, error_buf_size))
+                        goto fail;
+#if WASM_ENABLE_FAST_INTERP != 0
+                    /* the fast interpreter scans the bytecode twice */
+                    if (!loader_ctx->p_code_compiled)
+#endif
+                        func->exception_handler_count++;
+                    PUSH_CSP(LABEL_TYPE_TRY_TABLE, block_type, p);
+#if WASM_ENABLE_FAST_INTERP != 0
+                    (loader_ctx->frame_csp - 1)->catches_start = catches_start;
+                    (loader_ctx->frame_csp - 1)->catches_end = p;
+                    (loader_ctx->frame_csp - 1)->eh_record = NULL;
+#else
+                    (void)catches_start;
+#endif
+                }
+                else
+#endif
+                    PUSH_CSP(LABEL_TYPE_BLOCK + (opcode - WASM_OP_BLOCK),
+                             block_type, p);
 
                 /* Pass parameters to block */
                 if (BLOCK_HAS_PARAM(block_type)) {
@@ -12312,7 +12637,11 @@ re_scan:
                 }
 
 #if WASM_ENABLE_FAST_INTERP != 0
-                if (opcode == WASM_OP_BLOCK || opcode == WASM_OP_LOOP) {
+                if (opcode == WASM_OP_BLOCK || opcode == WASM_OP_LOOP
+#if WASM_ENABLE_EXCE_HANDLING_SPEC != 0
+                    || opcode == WASM_OP_TRY_TABLE
+#endif
+                ) {
                     skip_label();
 
                     if (BLOCK_HAS_PARAM(block_type)) {
@@ -12321,6 +12650,15 @@ re_scan:
                                                           error_buf_size))
                             goto fail;
                     }
+
+#if WASM_ENABLE_EXCE_HANDLING_SPEC != 0
+                    if (opcode == WASM_OP_TRY_TABLE) {
+                        emit_label(EXT_OP_TRY_TABLE);
+                        if (!emit_try_table_record(module, loader_ctx,
+                                                   error_buf, error_buf_size))
+                            goto fail;
+                    }
+#endif
 
                     if (opcode == WASM_OP_LOOP) {
                         (loader_ctx->frame_csp - 1)->code_compiled =
@@ -12395,9 +12733,14 @@ re_scan:
 #endif
                 break;
             }
-#if WASM_ENABLE_EXCE_HANDLING != 0
+#if WASM_ENABLE_EXCE_HANDLING != 0 || WASM_ENABLE_EXCE_HANDLING_SPEC != 0
             case WASM_OP_THROW:
             {
+#if WASM_ENABLE_EXCE_HANDLING_SPEC != 0
+                /* values missing from a polymorphic stack are fine */
+                bool was_polymorphic =
+                    (loader_ctx->frame_csp - 1)->is_stack_polymorphic;
+#endif
                 SET_CUR_BLOCK_STACK_POLYMORPHIC_STATE(true);
 
                 BranchBlock *cur_block = loader_ctx->frame_csp - 1;
@@ -12462,6 +12805,13 @@ re_scan:
                     GET_LOCAL_REFTYPE();
 #endif
 
+#if WASM_ENABLE_EXCE_HANDLING_SPEC != 0
+                    if (was_polymorphic
+                        && available_stack_cell
+                               < (int32)wasm_value_type_cell_num(
+                                   tag_type->types[tti]))
+                        break;
+#endif
                     if (!check_stack_top_values(
                             loader_ctx, frame_ref, available_stack_cell,
 #if WASM_ENABLE_GC != 0
@@ -12495,12 +12845,38 @@ re_scan:
                 param_count = func->func_type->param_count;
 #endif
 
+#if WASM_ENABLE_EXCE_HANDLING_SPEC != 0 && WASM_ENABLE_FAST_INTERP != 0
+                /* operands: tag index, then the payload offsets from the
+                   last param to the first */
+                emit_uint32(loader_ctx, tag_index);
+                for (tti = (int32)tag_type->param_count - 1; tti >= 0; tti--) {
+                    POP_OFFSET_TYPE(tag_type->types[tti]);
+                    POP_TYPE(tag_type->types[tti]);
+                }
+#endif
+
                 /* throw is stack polymorphic */
                 (void)label_type;
                 RESET_STACK();
 
                 break;
             }
+#endif /* WASM_ENABLE_EXCE_HANDLING != 0 || WASM_ENABLE_EXCE_HANDLING_SPEC != \
+          0 */
+#if WASM_ENABLE_EXCE_HANDLING_SPEC != 0
+            case WASM_OP_THROW_REF:
+            {
+#if WASM_ENABLE_FAST_INTERP != 0
+                POP_OFFSET_TYPE(VALUE_TYPE_EXNREF);
+#endif
+                POP_TYPE(VALUE_TYPE_EXNREF);
+                /* throw_ref is stack polymorphic */
+                SET_CUR_BLOCK_STACK_POLYMORPHIC_STATE(true);
+                RESET_STACK();
+                break;
+            }
+#endif
+#if WASM_ENABLE_EXCE_HANDLING != 0
             case WASM_OP_RETHROW:
             {
                 /* must be done before checking branch block */
@@ -12734,6 +13110,18 @@ re_scan:
 #endif
                     goto handle_op_else;
                 }
+
+#if WASM_ENABLE_EXCE_HANDLING_SPEC != 0 && WASM_ENABLE_FAST_INTERP != 0
+                /* inner try_tables end first, so the handler list is
+                   innermost-first */
+                if (cur_block->label_type == LABEL_TYPE_TRY_TABLE
+                    && loader_ctx->p_code_compiled) {
+                    bh_assert(func->eh_record_count
+                              < func->exception_handler_count);
+                    func->eh_records[func->eh_record_count++] =
+                        cur_block->eh_record;
+                }
+#endif
 
                 POP_CSP();
 
@@ -13721,7 +14109,8 @@ re_scan:
                 ref_type = read_uint8(p);
 
                 if (ref_type != VALUE_TYPE_FUNCREF
-                    && ref_type != VALUE_TYPE_EXTERNREF) {
+                    && ref_type != VALUE_TYPE_EXTERNREF
+                    && !IS_EXNREF_TYPE(ref_type)) {
                     set_error_buf(error_buf, error_buf_size, "type mismatch");
                     goto fail;
                 }
@@ -13775,6 +14164,7 @@ re_scan:
                 else {
                     if (*(loader_ctx->frame_ref - 1) == VALUE_TYPE_FUNCREF
                         || *(loader_ctx->frame_ref - 1) == VALUE_TYPE_EXTERNREF
+                        || IS_EXNREF_TYPE(*(loader_ctx->frame_ref - 1))
                         || *(loader_ctx->frame_ref - 1) == VALUE_TYPE_ANY) {
                         if (!wasm_loader_pop_frame_ref_offset(
                                 loader_ctx, *(loader_ctx->frame_ref - 1),

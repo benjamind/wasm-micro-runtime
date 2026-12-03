@@ -638,6 +638,17 @@ unless used elsewhere */
 #define WASM_ENABLE_EXCE_HANDLING 0
 #endif
 
+/* Exception handling as finalized in Wasm 3.0 (try_table, throw_ref,
+   exnref). Separate from the legacy WASM_ENABLE_EXCE_HANDLING. */
+#ifndef WASM_ENABLE_EXCE_HANDLING_SPEC
+#define WASM_ENABLE_EXCE_HANDLING_SPEC 0
+#endif
+
+#if WASM_ENABLE_EXCE_HANDLING != 0 && WASM_ENABLE_EXCE_HANDLING_SPEC != 0
+#error \
+    "WASM_ENABLE_EXCE_HANDLING and WASM_ENABLE_EXCE_HANDLING_SPEC are mutually exclusive"
+#endif
+
 #ifndef WASM_ENABLE_TAGS
 #define WASM_ENABLE_TAGS 0
 #endif

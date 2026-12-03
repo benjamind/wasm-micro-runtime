@@ -24,7 +24,7 @@ typedef enum WASMOpcode {
     WASM_OP_CATCH = 0x07,       /* catch* */
     WASM_OP_THROW = 0x08,       /* throw of a try catch */
     WASM_OP_RETHROW = 0x09,     /* rethrow of a try catch */
-    WASM_OP_UNUSED_0x0a = 0x0a,
+    WASM_OP_THROW_REF = 0x0a,   /* throw_ref */
 
     WASM_OP_END = 0x0b,                  /* end */
     WASM_OP_BR = 0x0c,                   /* br */
@@ -52,6 +52,10 @@ typedef enum WASMOpcode {
     WASM_OP_GET_GLOBAL_64 = 0x1d,
     WASM_OP_SET_GLOBAL_64 = 0x1e,
     WASM_OP_SET_GLOBAL_AUX_STACK = 0x1f,
+    /* try_table shares 0x1f with the internal WASM_OP_SET_GLOBAL_AUX_STACK:
+       it only appears in input bytecode, and the fast interpreter emits
+       EXT_OP_TRY_TABLE for it */
+    WASM_OP_TRY_TABLE = 0x1f,
 
     /* variable instructions */
     WASM_OP_GET_LOCAL = 0x20,  /* get_local */
@@ -285,6 +289,12 @@ typedef enum WASMOpcode {
     WASM_OP_GET_GLOBAL_V128 = 0xe0,
     WASM_OP_SET_GLOBAL_V128 = 0xe1,
     WASM_OP_SELECT_128 = 0xe2,
+#endif
+
+#if WASM_ENABLE_EXCE_HANDLING_SPEC != 0
+    /* fast interpreter only: start of a try_table, followed by its handler
+       record */
+    EXT_OP_TRY_TABLE = 0xe3,
 #endif
 
     /* Post-MVP extend op prefix */
@@ -790,6 +800,13 @@ typedef enum WASMAtomicEXTOpcode {
 #endif
 #define SET_GOTO_TABLE_ELEM(opcode) [opcode] = HANDLE_OPCODE(opcode)
 
+#if WASM_ENABLE_EXCE_HANDLING_SPEC != 0
+#define DEF_EXT_TRY_TABLE_HANDLE() \
+    SET_GOTO_TABLE_ELEM(EXT_OP_TRY_TABLE), /* 0xe3 */
+#else
+#define DEF_EXT_TRY_TABLE_HANDLE()
+#endif
+
 #if WASM_ENABLE_SIMDE != 0
 #define DEF_EXT_V128_HANDLE()                                       \
     SET_GOTO_TABLE_ELEM(EXT_OP_SET_LOCAL_FAST_V128),     /* 0xdd */ \
@@ -819,7 +836,7 @@ typedef enum WASMAtomicEXTOpcode {
         HANDLE_OPCODE(WASM_OP_CATCH),                /* 0x07 */ \
         HANDLE_OPCODE(WASM_OP_THROW),                /* 0x08 */ \
         HANDLE_OPCODE(WASM_OP_RETHROW),              /* 0x09 */ \
-        HANDLE_OPCODE(WASM_OP_UNUSED_0x0a),          /* 0x0a */ \
+        HANDLE_OPCODE(WASM_OP_THROW_REF),            /* 0x0a */ \
         HANDLE_OPCODE(WASM_OP_END),                  /* 0x0b */ \
         HANDLE_OPCODE(WASM_OP_BR),                   /* 0x0c */ \
         HANDLE_OPCODE(WASM_OP_BR_IF),                /* 0x0d */ \
@@ -1034,6 +1051,7 @@ typedef enum WASMAtomicEXTOpcode {
         SET_GOTO_TABLE_ELEM(WASM_OP_SIMD_PREFIX),    /* 0xfd */ \
         SET_GOTO_TABLE_ELEM(WASM_OP_ATOMIC_PREFIX),  /* 0xfe */ \
         DEF_DEBUG_BREAK_HANDLE() DEF_EXT_V128_HANDLE()          \
+            DEF_EXT_TRY_TABLE_HANDLE()                          \
     };
 
 #ifdef __cplusplus

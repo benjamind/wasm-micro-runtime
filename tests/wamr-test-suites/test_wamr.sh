@@ -30,6 +30,7 @@ function help()
     echo "-E enable multi memory feature"
     echo "-X enable XIP feature"
     echo "-e enable exception handling"
+    echo "-H enable exception handling as in Wasm 3.0 (exnref, fast-interp only)"
     echo "-x test SGX"
     echo "-w enable WASI threads"
     echo "-a test all runtimes in sightglass suite"
@@ -71,6 +72,7 @@ ENABLE_MEMORY64=0
 ENABLE_MULTI_MEMORY=0
 ENABLE_XIP=0
 ENABLE_EH=0
+ENABLE_EH_SPEC=0
 ENABLE_DEBUG_VERSION=0
 ENABLE_GC_HEAP_VERIFY=0
 UNIT_FULL_TEST=0
@@ -97,7 +99,7 @@ REQUIREMENT_NAME=""
 # Initialize an empty array for subrequirement IDs
 SUBREQUIREMENT_IDS=()
 
-while getopts ":s:cabgvt:m:MCpSXexwWEPGQF:j:T:r:A:NU" opt
+while getopts ":s:cabgvt:m:MCpSXeHxwWEPGQF:j:T:r:A:NU" opt
 do
     OPT_PARSED="TRUE"
     case $opt in
@@ -184,6 +186,10 @@ do
         e)
         echo "enable exception handling feature"
         ENABLE_EH=1
+        ;;
+        H)
+        echo "enable Wasm 3.0 exception handling feature"
+        ENABLE_EH_SPEC=1
         ;;
         x)
         echo "test SGX"
@@ -608,6 +614,23 @@ function spec_test()
         git apply --ignore-whitespace ../../spec-test-script/thread_proposal_ignore_cases.patch || exit 1
         git apply --ignore-whitespace ../../spec-test-script/thread_proposal_fix_atomic_case.patch || exit 1
         git apply --ignore-whitespace ../../spec-test-script/thread_proposal_remove_memory64_flag_case.patch
+    elif [ ${ENABLE_EH_SPEC} == 1 ]; then
+        echo "checkout spec for Wasm 3.0 exception handling"
+
+        git clone -b main --single-branch https://github.com/WebAssembly/spec || exit 1
+        pushd spec || exit 1
+
+        # Dec 2, 2026
+        git reset --hard 0a38e3e27f2e92f6baac48ec479c33b47941f34d || exit 1
+        if [[ ${ENABLE_GC} == 1 ]]; then
+            # wabt can't parse the GC syntax of some cases, use the
+            # reference interpreter to convert them
+            compile_reference_interpreter
+            git apply --ignore-whitespace ../../spec-test-script/exception_handling_spec_gc.patch || exit 1
+        else
+            # comment out the cases that need GC
+            git apply --ignore-whitespace ../../spec-test-script/exception_handling_spec.patch || exit 1
+        fi
     elif [ ${ENABLE_EH} == 1 ]; then
         echo "checkout exception-handling test cases"
 
@@ -721,6 +744,10 @@ function spec_test()
 
     if [[ 1 == ${ENABLE_EH} ]]; then
         ARGS_FOR_SPEC_TEST+="-e "
+    fi
+
+    if [[ 1 == ${ENABLE_EH_SPEC} ]]; then
+        ARGS_FOR_SPEC_TEST+="--eh-spec "
     fi
 
     if [[ ${SGX_OPT} == "--sgx" ]];then
@@ -1094,6 +1121,13 @@ function do_execute_in_running_mode()
         fi
     fi
 
+    if [[ ${ENABLE_EH_SPEC} -eq 1 ]]; then
+        if [[ "${RUNNING_MODE}" != "fast-interp" ]]; then
+            echo "support Wasm 3.0 exception handling in fast-interp"
+            return 0;
+        fi
+    fi
+
     if [[ ${ENABLE_GC} -eq 1 ]]; then
         if [[ "${RUNNING_MODE}" != "classic-interp" \
                 && "${RUNNING_MODE}" != "fast-interp" \
@@ -1257,6 +1291,11 @@ function trigger()
 
     if [[ ${ENABLE_EH} == 1 ]]; then
         EXTRA_COMPILE_FLAGS+=" -DWAMR_BUILD_EXCE_HANDLING=1"
+        EXTRA_COMPILE_FLAGS+=" -DWAMR_BUILD_TAIL_CALL=1"
+    fi
+
+    if [[ ${ENABLE_EH_SPEC} == 1 ]]; then
+        EXTRA_COMPILE_FLAGS+=" -DWAMR_BUILD_EXCE_HANDLING_SPEC=1"
         EXTRA_COMPILE_FLAGS+=" -DWAMR_BUILD_TAIL_CALL=1"
     fi
 

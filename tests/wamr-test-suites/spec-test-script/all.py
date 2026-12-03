@@ -47,6 +47,8 @@ IWASM_CMD = get_iwasm_cmd(PLATFORM_NAME)
 IWASM_SGX_CMD = "../../../product-mini/platforms/linux-sgx/enclave-sample/iwasm"
 IWASM_QEMU_CMD = "iwasm"
 SPEC_TEST_DIR = "spec/test/core"
+# set by --eh-spec: run only the Wasm 3.0 exception handling cases
+EH_SPEC_ONLY = False
 WAST2WASM_CMD = exe_file_path("./wabt/out/gcc/Release/wat2wasm")
 SPEC_INTERPRETER_CMD = "spec/interpreter/wasm"
 WAMRC_CMD = "../../../wamr-compiler/build/wamrc"
@@ -323,11 +325,14 @@ def test_suite(
         return False
 
     case_list = sorted(suite_path.glob("*.wast"))
+    if EH_SPEC_ONLY:
+        case_list = sorted(suite_path.glob("exceptions/*.wast"))
+
     if simd_flag:
         simd_case_list = sorted(suite_path.glob("simd/*.wast"))
         case_list.extend(simd_case_list)
 
-    if gc_flag:
+    if gc_flag and not EH_SPEC_ONLY:
         gc_case_list = sorted(suite_path.glob("gc/*.wast"))
         case_list.extend(gc_case_list)
 
@@ -493,6 +498,14 @@ def main():
         dest="xip_flag",
         help="Running with the XIP feature",
     )
+    # added to support WASM_ENABLE_EXCE_HANDLING_SPEC
+    parser.add_argument(
+        "--eh-spec",
+        action="store_true",
+        default=False,
+        dest="eh_spec_flag",
+        help="Run only the Wasm 3.0 exception handling cases (implies -e)",
+    )
     # added to support WASM_ENABLE_EXCE_HANDLING
     parser.add_argument(
         "-e",
@@ -607,6 +620,11 @@ def main():
 
     if options.target == "x86_32":
         options.target = "i386"
+
+    if options.eh_spec_flag:
+        global EH_SPEC_ONLY
+        EH_SPEC_ONLY = True
+        options.eh_flag = True
 
     if not preflight_check(options.aot_flag, options.aot_compiler, options.eh_flag):
         return False

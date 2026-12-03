@@ -23,6 +23,7 @@ wasm_ref_type_normalize(wasm_ref_type_t *ref_type)
                && value_type <= (uint8)REF_TYPE_NULLFUNCREF)
               || (value_type >= (uint8)REF_TYPE_HT_NULLABLE
                   && value_type <= (uint8)REF_TYPE_HT_NON_NULLABLE)
+              || IS_GC_EXN_REFTYPE(value_type)
 #if WASM_ENABLE_STRINGREF != 0
               || (value_type >= (uint8)REF_TYPE_STRINGVIEWWTF8
                   && value_type <= (uint8)REF_TYPE_STRINGREF)
@@ -353,6 +354,7 @@ wasm_ref_type_set_heap_type(wasm_ref_type_t *ref_type, bool nullable,
     bool ret;
 
     bh_assert((heap_type >= HEAP_TYPE_ARRAY && heap_type <= HEAP_TYPE_NOFUNC)
+              || IS_EXN_HEAP_TYPE(heap_type)
 #if WASM_ENABLE_STRINGREF != 0
               || heap_type == HEAP_TYPE_STRINGREF
               || heap_type == HEAP_TYPE_STRINGVIEWWTF8

@@ -267,6 +267,10 @@ if (NOT DEFINED WAMR_BUILD_EXCE_HANDLING)
   set (WAMR_BUILD_EXCE_HANDLING 0)
 endif ()
 
+if (NOT DEFINED WAMR_BUILD_EXCE_HANDLING_SPEC)
+  set (WAMR_BUILD_EXCE_HANDLING_SPEC 0)
+endif ()
+
 if (NOT DEFINED WAMR_BUILD_GC)
   set (WAMR_BUILD_GC 0)
 endif ()
@@ -638,6 +642,11 @@ if (WAMR_BUILD_EXCE_HANDLING EQUAL 1)
   add_definitions (-DWASM_ENABLE_TAGS=1)
   message ("     Exception Handling enabled")
 endif ()
+if (WAMR_BUILD_EXCE_HANDLING_SPEC EQUAL 1)
+  add_definitions (-DWASM_ENABLE_EXCE_HANDLING_SPEC=1)
+  add_definitions (-DWASM_ENABLE_TAGS=1)
+  message ("     Spec (exnref) Exception Handling enabled")
+endif ()
 if (DEFINED WAMR_BH_VPRINTF)
   add_definitions (-DBH_VPRINTF=${WAMR_BH_VPRINTF})
 endif ()
@@ -960,6 +969,7 @@ message (
 "       \"Fixed-width SIMD\" via WAMR_BUILD_SIMD: ${WAMR_BUILD_SIMD}\n"
 "       \"Garbage Collection\" via WAMR_BUILD_GC: ${WAMR_BUILD_GC}\n"
 "       \"Legacy Exception Handling\" via WAMR_BUILD_EXCE_HANDLING: ${WAMR_BUILD_EXCE_HANDLING}\n"
+"       \"Exception Handling (exnref)\" via WAMR_BUILD_EXCE_HANDLING_SPEC: ${WAMR_BUILD_EXCE_HANDLING_SPEC}\n"
 "       \"Memory64\" via WAMR_BUILD_MEMORY64: ${WAMR_BUILD_MEMORY64}\n"
 "       \"Multiple Memories\" via WAMR_BUILD_MULTI_MEMORY: ${WAMR_BUILD_MULTI_MEMORY}\n"
 "       \"Reference Types\" via WAMR_BUILD_REF_TYPES: ${WAMR_BUILD_REF_TYPES}\n"

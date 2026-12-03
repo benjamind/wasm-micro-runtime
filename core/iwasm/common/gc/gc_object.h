@@ -124,6 +124,23 @@ typedef struct WASMStringviewIterObject {
     int32 pos;
 } WASMStringviewIterObject, *WASMStringviewIterObjectRef;
 
+#if WASM_ENABLE_EXCE_HANDLING_SPEC != 0
+/* Representation of a thrown exception (Wasm 3.0 exception handling), the
+   referent of an exnref */
+typedef struct WASMExnObject {
+    /* Must be the pointer of the rtt type with type_flag WASM_TYPE_EXN */
+    WASMObjectHeader header;
+    /* The canonical tag instance (WASMTagInstance) of the exception */
+    void *tag;
+    /* Cell number of the payload, the tag's params in order */
+    uint32 cell_num;
+    /* Number of the reference values in the payload, their byte offsets
+       in the object are stored as uint16 right after the cells */
+    uint32 ref_num;
+    uint32 cells[1];
+} WASMExnObject, *WASMExnObjectRef;
+#endif
+
 struct WASMExecEnv;
 
 inline static WASMObjectHeader
@@ -324,6 +341,25 @@ wasm_obj_is_instance_of(WASMObjectRef obj, uint32 type_idx, WASMType **types,
 
 bool
 wasm_obj_is_type_of(WASMObjectRef obj, int32 heap_type);
+
+#if WASM_ENABLE_EXCE_HANDLING_SPEC != 0
+bool
+wasm_obj_is_exn_obj(WASMObjectRef obj);
+
+/* Create/destroy the rtt type shared by all exception objects, called on
+   runtime init/destroy */
+bool
+wasm_exn_obj_rtt_type_init(void);
+
+void
+wasm_exn_obj_rtt_type_destroy(void);
+
+/* Create an exception object of the tag (a WASMTagInstance) whose type is
+   tag_type, with a zeroed payload, from the given GC heap */
+WASMExnObjectRef
+wasm_exn_obj_new_internal(void *heap_handle, void *tag,
+                          const WASMFuncType *tag_type);
+#endif
 
 bool
 wasm_obj_equal(WASMObjectRef obj1, WASMObjectRef obj2);

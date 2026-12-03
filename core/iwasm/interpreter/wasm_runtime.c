@@ -2254,6 +2254,16 @@ wasm_traverse_gc_rootset(WASMExecEnv *exec_env, void *heap)
     if (!ret)
         return ret;
 
+#if WASM_ENABLE_EXCE_HANDLING_SPEC != 0
+    /* the exception being propagated */
+    if (exec_env->has_cur_exn && exec_env->cur_exn) {
+        if (0
+            != mem_allocator_add_root((mem_allocator_t)heap,
+                                      (WASMObjectRef)exec_env->cur_exn))
+            return false;
+    }
+#endif
+
     return wasm_interp_traverse_gc_rootset(exec_env, heap);
 }
 #endif /* end of WASM_ENABLE_GC != 0 */
@@ -2706,6 +2716,9 @@ wasm_instantiate(WASMModule *module, WASMModuleInstance *parent,
 #if WASM_ENABLE_GC == 0 && WASM_ENABLE_REF_TYPES != 0
                 case VALUE_TYPE_FUNCREF:
                 case VALUE_TYPE_EXTERNREF:
+#if WASM_ENABLE_EXCE_HANDLING_SPEC != 0
+                case VALUE_TYPE_EXNREF:
+#endif
 #endif
                     *(int32 *)global_data = global->initial_value.i32;
                     global_data += sizeof(int32);
@@ -2997,7 +3010,8 @@ wasm_instantiate(WASMModule *module, WASMModuleInstance *parent,
 
 #if WASM_ENABLE_GC == 0
         if (tbl_elem_type != VALUE_TYPE_FUNCREF
-            && tbl_elem_type != VALUE_TYPE_EXTERNREF) {
+            && tbl_elem_type != VALUE_TYPE_EXTERNREF
+            && !IS_EXNREF_TYPE(tbl_elem_type)) {
             set_error_buf(error_buf, error_buf_size,
                           "type mismatch: elements segment does not fit");
             goto fail;
@@ -5219,3 +5233,211 @@ wasm_get_module_name(WASMModule *module)
 {
     return module->name;
 }
+
+#if WASM_ENABLE_EXCE_HANDLING_SPEC != 0
+#if WASM_ENABLE_GC == 0
+static korp_mutex exn_store_lock;
+static WASMExnObj **exn_store;
+static uint32 exn_store_capacity;
+static uint32 exn_store_free_hint;
+
+bool
+wasm_exn_store_init(void)
+{
+    if (os_mutex_init(&exn_store_lock) != 0)
+        return false;
+    exn_store = NULL;
+    exn_store_capacity = 0;
+    exn_store_free_hint = 0;
+    return true;
+}
+
+void
+wasm_exn_store_destroy(void)
+{
+    uint32 i;
+    for (i = 0; i < exn_store_capacity; i++) {
+        if (exn_store[i])
+            wasm_runtime_free(exn_store[i]);
+    }
+    if (exn_store)
+        wasm_runtime_free(exn_store);
+    exn_store = NULL;
+    exn_store_capacity = 0;
+    os_mutex_destroy(&exn_store_lock);
+}
+
+WASMExnRef
+wasm_exn_new(WASMExecEnv *exec_env, WASMModuleInstance *module_inst,
+             WASMTagInstance *tag, const WASMFuncType *tag_type)
+{
+    uint32 cell_num = tag_type->param_cell_num;
+    uint64 size =
+        offsetof(WASMExnObj, cells) + sizeof(uint32) * (uint64)cell_num;
+    WASMExnObj *exn;
+    uint32 handle = NULL_REF, i;
+
+    (void)module_inst;
+
+    if (size > UINT32_MAX || !(exn = wasm_runtime_malloc((uint32)size)))
+        return NULL_REF;
+    memset(exn, 0, (uint32)size);
+    exn->tag = tag;
+    exn->owner = exec_env;
+    exn->cell_num = cell_num;
+
+    os_mutex_lock(&exn_store_lock);
+    for (i = exn_store_free_hint; i < exn_store_capacity; i++) {
+        if (!exn_store[i]) {
+            handle = i;
+            break;
+        }
+    }
+    if (handle == NULL_REF) {
+        uint32 new_capacity = exn_store_capacity ? exn_store_capacity * 2 : 16;
+        WASMExnObj **new_store;
+        /* NULL_REF (0xFFFFFFFF) must never be a valid handle */
+        if (new_capacity <= exn_store_capacity
+            || new_capacity >= (uint32)NULL_REF
+            || !(new_store = wasm_runtime_realloc(
+                     exn_store, sizeof(WASMExnObj *) * new_capacity))) {
+            os_mutex_unlock(&exn_store_lock);
+            wasm_runtime_free(exn);
+            return NULL_REF;
+        }
+        memset(new_store + exn_store_capacity, 0,
+               sizeof(WASMExnObj *) * (new_capacity - exn_store_capacity));
+        handle = exn_store_capacity;
+        exn_store = new_store;
+        exn_store_capacity = new_capacity;
+    }
+    exn_store[handle] = exn;
+    exn_store_free_hint = handle + 1;
+    os_mutex_unlock(&exn_store_lock);
+    return handle;
+}
+
+WASMExnObj *
+wasm_exn_get(WASMExnRef handle)
+{
+    WASMExnObj *exn = NULL;
+    os_mutex_lock(&exn_store_lock);
+    if (handle < exn_store_capacity)
+        exn = exn_store[handle];
+    os_mutex_unlock(&exn_store_lock);
+    return exn;
+}
+
+static void
+exn_mark(uint32 handle)
+{
+    if (handle < exn_store_capacity && exn_store[handle])
+        exn_store[handle]->marked = true;
+}
+
+static void
+exn_mark_instance_roots(WASMModuleInstance *module_inst)
+{
+    uint32 i, j;
+
+    for (i = 0; i < module_inst->e->global_count; i++) {
+        WASMGlobalInstance *global = &module_inst->e->globals[i];
+        if (global->type == VALUE_TYPE_EXNREF)
+            exn_mark(
+                *(uint32 *)(module_inst->global_data + global->data_offset));
+    }
+    for (i = 0; i < module_inst->table_count; i++) {
+        WASMTableInstance *table = module_inst->tables[i];
+        if (table && table->elem_type == VALUE_TYPE_EXNREF) {
+            for (j = 0; j < table->cur_size; j++)
+                exn_mark((uint32)table->elems[j]);
+        }
+    }
+#if WASM_ENABLE_MULTI_MODULE != 0
+    {
+        WASMSubModInstNode *node =
+            bh_list_first_elem(module_inst->e->sub_module_inst_list);
+        while (node) {
+            exn_mark_instance_roots(node->module_inst);
+            node = bh_list_elem_next(node);
+        }
+    }
+#endif
+}
+
+void
+wasm_exn_reclaim(WASMExecEnv *exec_env)
+{
+    WASMModuleInstance *module_inst =
+        (WASMModuleInstance *)exec_env->module_inst;
+    uint32 i;
+
+    os_mutex_lock(&exn_store_lock);
+    for (i = 0; i < exn_store_capacity; i++) {
+        if (exn_store[i])
+            exn_store[i]->marked = false;
+    }
+    if (module_inst)
+        exn_mark_instance_roots(module_inst);
+    for (i = 0; i < exn_store_capacity; i++) {
+        WASMExnObj *exn = exn_store[i];
+        if (exn && exn->owner == exec_env && !exn->marked) {
+            wasm_runtime_free(exn);
+            exn_store[i] = NULL;
+            if (i < exn_store_free_hint)
+                exn_store_free_hint = i;
+        }
+    }
+    os_mutex_unlock(&exn_store_lock);
+
+    exec_env->has_cur_exn = false;
+}
+
+#else  /* else of WASM_ENABLE_GC == 0 */
+/* With GC, exceptions are GC objects: the GC frees them */
+bool
+wasm_exn_store_init(void)
+{
+    return wasm_exn_obj_rtt_type_init();
+}
+
+void
+wasm_exn_store_destroy(void)
+{
+    wasm_exn_obj_rtt_type_destroy();
+}
+
+WASMExnRef
+wasm_exn_new(WASMExecEnv *exec_env, WASMModuleInstance *module_inst,
+             WASMTagInstance *tag, const WASMFuncType *tag_type)
+{
+    (void)exec_env;
+    return wasm_exn_obj_new_internal(module_inst->e->common.gc_heap_handle, tag,
+                                     tag_type);
+}
+
+WASMExnObj *
+wasm_exn_get(WASMExnRef exn_ref)
+{
+    return exn_ref;
+}
+
+void
+wasm_exn_reclaim(WASMExecEnv *exec_env)
+{
+    exec_env->has_cur_exn = false;
+    exec_env->cur_exn = NULL;
+}
+#endif /* end of WASM_ENABLE_GC == 0 */
+
+WASMTagInstance *
+wasm_get_canonical_tag(WASMModuleInstance *module_inst, uint32 tag_index)
+{
+    WASMTagInstance *tag = &module_inst->e->tags[tag_index];
+#if WASM_ENABLE_MULTI_MODULE != 0
+    while (tag->is_import_tag && tag->import_tag_inst)
+        tag = tag->import_tag_inst;
+#endif
+    return tag;
+}
+#endif /* end of WASM_ENABLE_EXCE_HANDLING_SPEC != 0 */

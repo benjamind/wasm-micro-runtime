@@ -27,6 +27,17 @@ extern "C" {
 #define VALUE_TYPE_EXTERNREF 0x6F
 #define VALUE_TYPE_VOID 0x40
 
+/* Exception reference, (ref null exn). Only accepted when spec (Wasm 3.0)
+   exception handling is enabled. Without GC it is a 32-bit handle, like
+   funcref and externref, with NULL_REF as the null value. */
+#define VALUE_TYPE_EXNREF 0x69
+
+#if WASM_ENABLE_EXCE_HANDLING_SPEC != 0
+#define IS_EXNREF_TYPE(type) ((type) == VALUE_TYPE_EXNREF)
+#else
+#define IS_EXNREF_TYPE(type) false
+#endif
+
 /* Packed Types */
 #define PACKED_TYPE_I8 0x78
 #define PACKED_TYPE_I16 0x77
@@ -48,6 +59,18 @@ extern "C" {
 #define REF_TYPE_STRINGVIEWWTF8 VALUE_TYPE_STRINGVIEWWTF8   /* 0x66 */
 #define REF_TYPE_STRINGVIEWWTF16 VALUE_TYPE_STRINGVIEWWTF16 /* 0x62 */
 #define REF_TYPE_STRINGVIEWITER VALUE_TYPE_STRINGVIEWITER   /* 0x61 */
+/* exnref (ref null exn) and nullexnref (ref null noexn), only valid when
+   spec exception handling is enabled */
+#define REF_TYPE_EXNREF VALUE_TYPE_EXNREF /* 0x69 */
+#define REF_TYPE_NULLEXNREF 0x74
+
+/* Whether a one-byte GC ref type is in the exception hierarchy */
+#if WASM_ENABLE_EXCE_HANDLING_SPEC != 0 && WASM_ENABLE_GC != 0
+#define IS_GC_EXN_REFTYPE(type) \
+    ((type) == REF_TYPE_EXNREF || (type) == REF_TYPE_NULLEXNREF)
+#else
+#define IS_GC_EXN_REFTYPE(type) false
+#endif
 
 /* Heap Types */
 #define HEAP_TYPE_NOFUNC (-0x0D)
@@ -64,6 +87,15 @@ extern "C" {
 #define HEAP_TYPE_STRINGVIEWWTF8 (-0x1A)
 #define HEAP_TYPE_STRINGVIEWWTF16 (-0x1E)
 #define HEAP_TYPE_STRINGVIEWITER (-0x1F)
+#define HEAP_TYPE_NOEXN (-0x0C)
+#define HEAP_TYPE_EXN (-0x17)
+
+#if WASM_ENABLE_EXCE_HANDLING_SPEC != 0 && WASM_ENABLE_GC != 0
+#define IS_EXN_HEAP_TYPE(heap_type) \
+    ((heap_type) == HEAP_TYPE_EXN || (heap_type) == HEAP_TYPE_NOEXN)
+#else
+#define IS_EXN_HEAP_TYPE(heap_type) false
+#endif
 
 /* Defined Types */
 #define DEFINED_TYPE_FUNC 0x60
@@ -218,6 +250,12 @@ is_table_elem_null(table_elem_type_t elem)
 #define LABEL_TYPE_CATCH 5
 #define LABEL_TYPE_CATCH_ALL 6
 #endif
+#if WASM_ENABLE_EXCE_HANDLING_SPEC != 0
+#define LABEL_TYPE_TRY_TABLE 7
+/* Flag in the cell_num of a value in a try_table handler record of the
+   fast interpreter: the value is a GC reference */
+#define EH_RECORD_VALUE_IS_REF 0x80000000U
+#endif
 
 #define WASM_TYPE_FUNC 0
 #define WASM_TYPE_STRUCT 1
@@ -228,6 +266,11 @@ is_table_elem_null(table_elem_type_t elem)
 #define WASM_TYPE_STRINGVIEWWTF8 4
 #define WASM_TYPE_STRINGVIEWWTF16 5
 #define WASM_TYPE_STRINGVIEWITER 6
+#endif
+
+#if WASM_ENABLE_EXCE_HANDLING_SPEC != 0 && WASM_ENABLE_GC != 0
+/* type_flag of the rtt type of exception objects, see WASMExnObj */
+#define WASM_TYPE_EXN 7
 #endif
 
 /* In WasmGC, a table can start with [0x40 0x00] to indicate it has an
@@ -732,8 +775,14 @@ struct WASMFunction {
     uint32 type_idx;
 #endif
 
-#if WASM_ENABLE_EXCE_HANDLING != 0
+#if WASM_ENABLE_EXCE_HANDLING != 0 || WASM_ENABLE_EXCE_HANDLING_SPEC != 0
     uint32 exception_handler_count;
+#endif
+#if WASM_ENABLE_EXCE_HANDLING_SPEC != 0
+    /* Fast interpreter: compiled try_table handler records, innermost
+       first (see emit_try_table_record) */
+    uint8 **eh_records;
+    uint32 eh_record_count;
 #endif
 
 #if WASM_ENABLE_FAST_JIT != 0 || WASM_ENABLE_JIT != 0 \
@@ -1298,13 +1347,15 @@ wasm_value_type_size_internal(uint8 value_type, uint8 pointer_size)
 #endif
 #if WASM_ENABLE_GC == 0 && WASM_ENABLE_REF_TYPES != 0
     else if (value_type == VALUE_TYPE_FUNCREF
-             || value_type == VALUE_TYPE_EXTERNREF)
+             || value_type == VALUE_TYPE_EXTERNREF
+             || IS_EXNREF_TYPE(value_type))
         return sizeof(uint32);
 #elif WASM_ENABLE_GC != 0
     else if ((value_type >= (uint8)REF_TYPE_ARRAYREF               /* 0x6A */
               && value_type <= (uint8)REF_TYPE_NULLFUNCREF)        /* 0x73 */
              || (value_type >= (uint8)REF_TYPE_HT_NULLABLE         /* 0x63 */
                  && value_type <= (uint8)REF_TYPE_HT_NON_NULLABLE) /* 0x64 */
+             || IS_GC_EXN_REFTYPE(value_type)
 #if WASM_ENABLE_STRINGREF != 0
              || (value_type >= (uint8)REF_TYPE_STRINGVIEWWTF8      /* 0x66 */
                  && value_type <= (uint8)REF_TYPE_STRINGREF)       /* 0x67 */

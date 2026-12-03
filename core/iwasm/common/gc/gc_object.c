@@ -605,6 +605,86 @@ wasm_obj_is_func_obj(WASMObjectRef obj)
     return rtt_type->type_flag == WASM_TYPE_FUNC ? true : false;
 }
 
+#if WASM_ENABLE_EXCE_HANDLING_SPEC != 0
+/* There is only one rtt type for exception objects, the tag tells them
+   apart. It is allocated so that it is 8-byte aligned like other rtt types,
+   as the low 3 bits of an object header are flags. */
+static WASMRttTypeRef exn_rtt_type;
+
+bool
+wasm_exn_obj_rtt_type_init(void)
+{
+    if (!(exn_rtt_type = wasm_runtime_malloc(sizeof(WASMRttType))))
+        return false;
+    memset(exn_rtt_type, 0, sizeof(WASMRttType));
+    exn_rtt_type->type_flag = WASM_TYPE_EXN;
+    bh_assert(((uintptr_t)exn_rtt_type & ~WASM_OBJ_HEADER_MASK) == 0);
+    return true;
+}
+
+void
+wasm_exn_obj_rtt_type_destroy(void)
+{
+    if (exn_rtt_type) {
+        wasm_runtime_free(exn_rtt_type);
+        exn_rtt_type = NULL;
+    }
+}
+
+WASMExnObjectRef
+wasm_exn_obj_new_internal(void *heap_handle, void *tag,
+                          const WASMFuncType *tag_type)
+{
+    WASMExnObjectRef exn_obj;
+    uint32 cell_num = tag_type->param_cell_num, ref_num = 0, cell_pos = 0, i;
+    uint64 total_size;
+    uint16 *ref_list;
+
+    for (i = 0; i < tag_type->param_count; i++) {
+        if (wasm_is_type_reftype(tag_type->types[i]))
+            ref_num++;
+    }
+
+    total_size = offsetof(WASMExnObject, cells) + sizeof(uint32) * cell_num
+                 + sizeof(uint16) * ref_num;
+    /* the ref offsets are uint16 */
+    if (total_size > UINT16_MAX
+        || !(exn_obj = gc_obj_malloc(heap_handle, total_size)))
+        return NULL;
+    memset(exn_obj, 0, (uint32)total_size);
+
+    exn_obj->header = (WASMObjectHeader)exn_rtt_type;
+    exn_obj->tag = tag;
+    exn_obj->cell_num = cell_num;
+    exn_obj->ref_num = ref_num;
+
+    ref_list = (uint16 *)(exn_obj->cells + cell_num);
+    for (i = 0; i < tag_type->param_count; i++) {
+        uint8 type = tag_type->types[i];
+        if (wasm_is_type_reftype(type))
+            *ref_list++ = (uint16)(offsetof(WASMExnObject, cells)
+                                   + sizeof(uint32) * cell_pos);
+        cell_pos += wasm_value_type_cell_num(type);
+    }
+
+    return exn_obj;
+}
+
+bool
+wasm_obj_is_exn_obj(WASMObjectRef obj)
+{
+    WASMRttTypeRef rtt_type;
+
+    bh_assert(obj);
+
+    if (wasm_obj_is_i31_externref_or_anyref_obj(obj))
+        return false;
+
+    rtt_type = (WASMRttTypeRef)wasm_object_header(obj);
+    return rtt_type->type_flag == WASM_TYPE_EXN ? true : false;
+}
+#endif /* end of WASM_ENABLE_EXCE_HANDLING_SPEC != 0 */
+
 bool
 wasm_obj_is_internal_obj(WASMObjectRef obj)
 {
@@ -707,6 +787,12 @@ wasm_obj_is_type_of(WASMObjectRef obj, int32 heap_type)
         case HEAP_TYPE_STRINGVIEWWTF16:
             return wasm_obj_is_stringview_wtf16_obj(obj);
 #endif
+#if WASM_ENABLE_EXCE_HANDLING_SPEC != 0
+        case HEAP_TYPE_EXN:
+            return wasm_obj_is_exn_obj(obj);
+        case HEAP_TYPE_NOEXN:
+            return false;
+#endif
         case HEAP_TYPE_NONE:
         case HEAP_TYPE_NOFUNC:
         case HEAP_TYPE_NOEXTERN:
@@ -764,6 +850,16 @@ wasm_object_get_ref_list(WASMObjectRef obj, bool *p_is_compact_mode,
         return true;
     }
 #endif /* end of WASM_ENABLE_STRINGREF != 0 */
+#if WASM_ENABLE_EXCE_HANDLING_SPEC != 0
+    else if (rtt_type->type_flag == WASM_TYPE_EXN) {
+        /* exception object, the reference values of its payload */
+        WASMExnObjectRef exn_obj = (WASMExnObjectRef)obj;
+        *p_is_compact_mode = false;
+        *p_ref_num = exn_obj->ref_num;
+        *p_ref_list = (uint16 *)(exn_obj->cells + exn_obj->cell_num);
+        return true;
+    }
+#endif
     else if (rtt_type->defined_type->type_flag == WASM_TYPE_FUNC) {
         /* function object */
         *p_is_compact_mode = false;

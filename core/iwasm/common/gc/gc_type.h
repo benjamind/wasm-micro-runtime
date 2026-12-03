@@ -130,6 +130,7 @@ wasm_is_type_reftype(uint8 type)
              && type <= (uint8)REF_TYPE_NULLFUNCREF)
             || (type >= (uint8)REF_TYPE_HT_NULLABLE
                 && type <= (uint8)REF_TYPE_HT_NON_NULLABLE)
+            || IS_GC_EXN_REFTYPE(type)
 #if WASM_ENABLE_STRINGREF != 0
             || (type >= (uint8)REF_TYPE_STRINGVIEWWTF8
                 && type <= (uint8)REF_TYPE_STRINGREF)
@@ -146,6 +147,7 @@ inline static bool
 wasm_is_valid_heap_type(int32 heap_type)
 {
     return ((heap_type <= HEAP_TYPE_NOFUNC && heap_type >= HEAP_TYPE_ARRAY)
+            || IS_EXN_HEAP_TYPE(heap_type)
 #if WASM_ENABLE_STRINGREF != 0
             || heap_type == HEAP_TYPE_STRINGREF
             || heap_type == HEAP_TYPE_STRINGVIEWWTF8
@@ -276,6 +278,7 @@ wasm_is_refheaptype_common(const RefHeapType_Common *ref_heap_type)
 {
     return ((ref_heap_type->heap_type >= (int32)HEAP_TYPE_ARRAY
              && ref_heap_type->heap_type <= (int32)HEAP_TYPE_NOFUNC)
+            || IS_EXN_HEAP_TYPE(ref_heap_type->heap_type)
 #if WASM_ENABLE_STRINGREF != 0
             || ref_heap_type->heap_type == (int32)HEAP_TYPE_STRINGREF
             || ref_heap_type->heap_type == (int32)HEAP_TYPE_STRINGVIEWWTF8

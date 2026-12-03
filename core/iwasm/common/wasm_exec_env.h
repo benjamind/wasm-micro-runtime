@@ -127,6 +127,18 @@ typedef struct WASMExecEnv {
     bool is_aux_stack_allocated;
 #endif
 
+#if WASM_ENABLE_EXCE_HANDLING_SPEC != 0
+    /* The wasm exception being propagated (a WASMExnRef: an exnref handle,
+       or an exception object with GC). Set while unwinding and when an
+       exception leaves wasm code uncaught. */
+    bool has_cur_exn;
+#if WASM_ENABLE_GC != 0
+    void *cur_exn;
+#else
+    uint32 cur_exn;
+#endif
+#endif
+
 #if WASM_ENABLE_GC != 0
     /* Current local object reference variable */
     struct WASMLocalObjectRef *cur_local_object_ref;
