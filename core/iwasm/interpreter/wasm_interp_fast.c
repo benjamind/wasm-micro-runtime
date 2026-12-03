@@ -7794,14 +7794,6 @@ wasm_interp_call_func_bytecode(WASMModuleInstance *module,
                 UPDATE_ALL_FROM_FRAME();
             }
 
-            /* update memory size, no need to update memory ptr as
-               it isn't changed in wasm_enlarge_memory */
-#if !defined(OS_ENABLE_HW_BOUND_CHECK)              \
-    || WASM_CPU_SUPPORTS_UNALIGNED_ADDR_ACCESS == 0 \
-    || WASM_ENABLE_BULK_MEMORY != 0
-            if (memory)
-                linear_mem_size = GET_LINEAR_MEMORY_SIZE(memory);
-#endif
 #if WASM_ENABLE_EXCE_HANDLING_SPEC != 0
             if (exec_env->has_cur_exn) {
                 /* a wasm exception came back through native code or another
@@ -7813,11 +7805,32 @@ wasm_interp_call_func_bytecode(WASMModuleInstance *module,
                     propagated = true;
                 }
 #endif
+                /* There is no bytecode to unwind after a tail call to an
+                   import from a function called from native */
+                if (propagated && !frame_ip) {
+                    wasm_set_exception(module, WASM_UNCAUGHT_EXCEPTION_MSG);
+                    goto got_exception;
+                }
                 if (propagated) {
                     wasm_set_exception(module, NULL);
+#if !defined(OS_ENABLE_HW_BOUND_CHECK)              \
+    || WASM_CPU_SUPPORTS_UNALIGNED_ADDR_ACCESS == 0 \
+    || WASM_ENABLE_BULK_MEMORY != 0
+                    if (memory)
+                        linear_mem_size = GET_LINEAR_MEMORY_SIZE(memory);
+#endif
                     goto find_exn_handler;
                 }
             }
+#endif
+
+            /* update memory size, no need to update memory ptr as
+               it isn't changed in wasm_enlarge_memory */
+#if !defined(OS_ENABLE_HW_BOUND_CHECK)              \
+    || WASM_CPU_SUPPORTS_UNALIGNED_ADDR_ACCESS == 0 \
+    || WASM_ENABLE_BULK_MEMORY != 0
+            if (memory)
+                linear_mem_size = GET_LINEAR_MEMORY_SIZE(memory);
 #endif
             if (wasm_copy_exception(module, NULL))
                 goto got_exception;
