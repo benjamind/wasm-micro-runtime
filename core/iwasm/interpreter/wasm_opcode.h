@@ -291,6 +291,12 @@ typedef enum WASMOpcode {
     WASM_OP_SELECT_128 = 0xe2,
 #endif
 
+#if WASM_ENABLE_EXCE_HANDLING_SPEC != 0
+    /* fast interpreter only: start of a try_table, followed by its handler
+       record */
+    EXT_OP_TRY_TABLE = 0xe3,
+#endif
+
     /* Post-MVP extend op prefix */
     WASM_OP_GC_PREFIX = 0xfb,
     WASM_OP_MISC_PREFIX = 0xfc,
@@ -794,6 +800,13 @@ typedef enum WASMAtomicEXTOpcode {
 #endif
 #define SET_GOTO_TABLE_ELEM(opcode) [opcode] = HANDLE_OPCODE(opcode)
 
+#if WASM_ENABLE_EXCE_HANDLING_SPEC != 0
+#define DEF_EXT_TRY_TABLE_HANDLE() \
+    SET_GOTO_TABLE_ELEM(EXT_OP_TRY_TABLE), /* 0xe3 */
+#else
+#define DEF_EXT_TRY_TABLE_HANDLE()
+#endif
+
 #if WASM_ENABLE_SIMDE != 0
 #define DEF_EXT_V128_HANDLE()                                       \
     SET_GOTO_TABLE_ELEM(EXT_OP_SET_LOCAL_FAST_V128),     /* 0xdd */ \
@@ -1038,6 +1051,7 @@ typedef enum WASMAtomicEXTOpcode {
         SET_GOTO_TABLE_ELEM(WASM_OP_SIMD_PREFIX),    /* 0xfd */ \
         SET_GOTO_TABLE_ELEM(WASM_OP_ATOMIC_PREFIX),  /* 0xfe */ \
         DEF_DEBUG_BREAK_HANDLE() DEF_EXT_V128_HANDLE()          \
+            DEF_EXT_TRY_TABLE_HANDLE()                          \
     };
 
 #ifdef __cplusplus

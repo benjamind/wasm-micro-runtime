@@ -749,6 +749,12 @@ struct WASMFunction {
 #if WASM_ENABLE_EXCE_HANDLING != 0 || WASM_ENABLE_EXCE_HANDLING_SPEC != 0
     uint32 exception_handler_count;
 #endif
+#if WASM_ENABLE_EXCE_HANDLING_SPEC != 0
+    /* Fast interpreter: compiled try_table handler records, innermost
+       first (see emit_try_table_record) */
+    uint8 **eh_records;
+    uint32 eh_record_count;
+#endif
 
 #if WASM_ENABLE_FAST_JIT != 0 || WASM_ENABLE_JIT != 0 \
     || WASM_ENABLE_WAMR_COMPILER != 0

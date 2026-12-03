@@ -1378,6 +1378,16 @@ wasm_interp_call_func_import(WASMModuleInstance *module_inst,
 }
 #endif
 
+#if WASM_ENABLE_EXCE_HANDLING_SPEC != 0
+static bool
+is_uncaught_wasm_exception(WASMModuleInstance *module_inst)
+{
+    char buf[EXCEPTION_BUF_LEN];
+    return wasm_copy_exception(module_inst, buf)
+           && !strcmp(buf, "Exception: " WASM_UNCAUGHT_EXCEPTION_MSG);
+}
+#endif
+
 #if WASM_ENABLE_THREAD_MGR != 0
 #define CHECK_SUSPEND_FLAGS()                               \
     do {                                                    \
@@ -1836,6 +1846,62 @@ wasm_interp_call_func_bytecode(WASMModuleInstance *module,
 #endif
                 goto call_func_from_interp;
             }
+
+#if WASM_ENABLE_EXCE_HANDLING_SPEC != 0
+            HANDLE_OP(EXT_OP_TRY_TABLE)
+            {
+                /* skip the handler record, it is only read when unwinding */
+                uint32 record_size = read_uint32(frame_ip);
+                frame_ip += record_size;
+                HANDLE_OP_END();
+            }
+
+            HANDLE_OP(WASM_OP_THROW)
+            {
+                uint32 tag_index = read_uint32(frame_ip), exn_handle, cell_pos;
+                WASMTagInstance *local_tag = &module->e->tags[tag_index];
+                WASMFuncType *tag_type = local_tag->is_import_tag
+                                             ? local_tag->u.tag_import->tag_type
+                                             : local_tag->u.tag->tag_type;
+                WASMExnObj *exn;
+                int32 k;
+
+                exn_handle = wasm_exn_new(
+                    exec_env, wasm_get_canonical_tag(module, tag_index),
+                    tag_type->param_cell_num);
+                if (exn_handle == NULL_REF) {
+                    wasm_set_exception(module, "allocate memory failed");
+                    goto got_exception;
+                }
+                exn = wasm_exn_get(exn_handle);
+
+                /* payload offsets are emitted from the last param down */
+                cell_pos = tag_type->param_cell_num;
+                for (k = (int32)tag_type->param_count - 1; k >= 0; k--) {
+                    uint32 cell_num =
+                        wasm_value_type_cell_num(tag_type->types[k]);
+                    int16 src = GET_OFFSET();
+                    cell_pos -= cell_num;
+                    word_copy(exn->cells + cell_pos, frame_lp + src, cell_num);
+                }
+
+                exec_env->cur_exn = exn_handle;
+                exec_env->has_cur_exn = true;
+                goto find_exn_handler;
+            }
+
+            HANDLE_OP(WASM_OP_THROW_REF)
+            {
+                uint32 exn_handle = frame_lp[GET_OFFSET()];
+                if (exn_handle == NULL_REF) {
+                    wasm_set_exception(module, "null exception reference");
+                    goto got_exception;
+                }
+                exec_env->cur_exn = exn_handle;
+                exec_env->has_cur_exn = true;
+                goto find_exn_handler;
+            }
+#endif /* end of WASM_ENABLE_EXCE_HANDLING_SPEC != 0 */
 
 #if WASM_ENABLE_EXCE_HANDLING != 0
             HANDLE_OP(WASM_OP_TRY)
@@ -7480,7 +7546,9 @@ wasm_interp_call_func_bytecode(WASMModuleInstance *module,
 #endif
 
 #if WASM_ENABLE_LABELS_AS_VALUES != 0
+#if WASM_ENABLE_EXCE_HANDLING_SPEC == 0
         HANDLE_OP(WASM_OP_THROW_REF)
+#endif
 #if WASM_ENABLE_TAIL_CALL == 0
         HANDLE_OP(WASM_OP_RETURN_CALL)
         HANDLE_OP(WASM_OP_RETURN_CALL_INDIRECT)
@@ -7510,7 +7578,9 @@ wasm_interp_call_func_bytecode(WASMModuleInstance *module,
         /* if exception handling is disabled, these opcodes issue a trap */
         HANDLE_OP(WASM_OP_TRY)
         HANDLE_OP(WASM_OP_CATCH)
+#if WASM_ENABLE_EXCE_HANDLING_SPEC == 0
         HANDLE_OP(WASM_OP_THROW)
+#endif
         HANDLE_OP(WASM_OP_RETHROW)
         HANDLE_OP(WASM_OP_DELEGATE)
         HANDLE_OP(WASM_OP_CATCH_ALL)
@@ -7680,6 +7750,10 @@ wasm_interp_call_func_bytecode(WASMModuleInstance *module,
     call_func_from_entry:
     {
         if (cur_func->is_import_func) {
+#if WASM_ENABLE_EXCE_HANDLING_SPEC != 0 && WASM_ENABLE_MULTI_MODULE != 0
+            /* an exception thrown in another instance is reported there */
+            WASMModuleInstance *callee_inst = cur_func->import_module_inst;
+#endif
 #if WASM_ENABLE_MULTI_MODULE != 0
             if (cur_func->import_func_inst) {
                 wasm_interp_call_func_import(module, exec_env, cur_func,
@@ -7714,6 +7788,23 @@ wasm_interp_call_func_bytecode(WASMModuleInstance *module,
     || WASM_ENABLE_BULK_MEMORY != 0
             if (memory)
                 linear_mem_size = GET_LINEAR_MEMORY_SIZE(memory);
+#endif
+#if WASM_ENABLE_EXCE_HANDLING_SPEC != 0
+            if (exec_env->has_cur_exn) {
+                /* a wasm exception came back through native code or another
+                   module instance: keep unwinding here */
+                bool propagated = is_uncaught_wasm_exception(module);
+#if WASM_ENABLE_MULTI_MODULE != 0
+                if (callee_inst && is_uncaught_wasm_exception(callee_inst)) {
+                    wasm_set_exception(callee_inst, NULL);
+                    propagated = true;
+                }
+#endif
+                if (propagated) {
+                    wasm_set_exception(module, NULL);
+                    goto find_exn_handler;
+                }
+            }
 #endif
             if (wasm_copy_exception(module, NULL))
                 goto got_exception;
@@ -7813,6 +7904,95 @@ wasm_interp_call_func_bytecode(WASMModuleInstance *module,
 #endif
         HANDLE_OP_END();
     }
+
+#if WASM_ENABLE_EXCE_HANDLING_SPEC != 0
+    find_exn_handler:
+    {
+        /*
+         * Look for a handler of exec_env->cur_exn, starting at frame_ip in
+         * the current frame and unwinding frames until one is found or
+         * native code is reached. Handler records are innermost-first; a
+         * record protects the compiled code in (start, end], where start is
+         * the end of the record. frame_ip is the address after the throwing
+         * instruction, or after the call for an exception from a callee.
+         */
+        WASMExnObj *exn = wasm_exn_get(exec_env->cur_exn);
+        bh_assert(exn);
+
+        while (true) {
+            WASMFunction *wasm_func = cur_func->u.func;
+            uint32 k, c, v;
+
+            for (k = 0; k < wasm_func->eh_record_count; k++) {
+                uint8 *rec = wasm_func->eh_records[k];
+                uint8 *rec_ip = rec;
+                uint32 record_size = LOAD_U32_WITH_2U16S(rec - sizeof(uint32));
+                uint8 *range_start = rec + record_size;
+                uint8 *range_end = (uint8 *)LOAD_PTR(rec_ip);
+                uint32 catch_count;
+
+                if (frame_ip <= range_start || frame_ip > range_end)
+                    continue;
+
+                rec_ip += sizeof(void *);
+                catch_count = read_uint32(rec_ip);
+                for (c = 0; c < catch_count; c++) {
+                    uint32 kind = read_uint32(rec_ip);
+                    uint32 tag_index = read_uint32(rec_ip);
+                    uint32 value_count = read_uint32(rec_ip);
+                    uint8 *values = rec_ip;
+                    uint8 *target;
+                    bool is_ref = (kind == 0x01 || kind == 0x03);
+                    uint32 cell_pos = 0;
+
+                    rec_ip += value_count * (sizeof(uint32) + sizeof(int16));
+                    target = (uint8 *)LOAD_PTR(rec_ip);
+                    rec_ip += sizeof(void *);
+
+                    /* catch / catch_ref match the tag, the others any */
+                    if (kind <= 0x01
+                        && wasm_get_canonical_tag(module, tag_index)
+                               != exn->tag)
+                        continue;
+
+                    for (v = 0; v < value_count; v++) {
+                        uint32 cell_num = read_uint32(values);
+                        int16 dst = *(int16 *)values;
+                        values += sizeof(int16);
+                        if (is_ref && v == value_count - 1) {
+                            frame_lp[dst] = exec_env->cur_exn;
+                        }
+                        else {
+                            word_copy(frame_lp + dst, exn->cells + cell_pos,
+                                      cell_num);
+                            cell_pos += cell_num;
+                        }
+                    }
+
+                    exec_env->has_cur_exn = false;
+                    frame_ip = target;
+                    HANDLE_OP_END();
+                }
+            }
+
+            /* not caught in this function: leave it */
+            FREE_FRAME(exec_env, frame);
+            wasm_exec_env_set_cur_frame(exec_env,
+                                        (WASMRuntimeFrame *)prev_frame);
+            if (!prev_frame->ip) {
+                /* back in native code: report it there, keeping cur_exn so
+                   that a wasm caller further out can still catch it */
+                wasm_set_exception(module, WASM_UNCAUGHT_EXCEPTION_MSG);
+                return;
+            }
+            RECOVER_CONTEXT(prev_frame);
+#if WASM_ENABLE_GC != 0
+            local_cell_num =
+                cur_func->param_cell_num + cur_func->local_cell_num;
+#endif
+        }
+    }
+#endif /* end of WASM_ENABLE_EXCE_HANDLING_SPEC != 0 */
 
         (void)frame_ip_end;
 
@@ -7998,6 +8178,11 @@ wasm_interp_call_wasm(WASMModuleInstance *module_inst, WASMExecEnv *exec_env,
         for (i = 0; i < function->ret_cell_num; i++)
             argv[i] = *(frame->lp + i);
     }
+#if WASM_ENABLE_EXCE_HANDLING_SPEC != 0
+    /* outermost wasm call of this exec env: free unreachable exceptions */
+    if (!prev_frame)
+        wasm_exn_reclaim(exec_env);
+#endif
     else {
 #if WASM_ENABLE_DUMP_CALL_STACK != 0
         if (wasm_interp_create_call_stack(exec_env)) {

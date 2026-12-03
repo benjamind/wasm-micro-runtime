@@ -645,7 +645,8 @@ unless used elsewhere */
 #endif
 
 #if WASM_ENABLE_EXCE_HANDLING != 0 && WASM_ENABLE_EXCE_HANDLING_SPEC != 0
-#error "WASM_ENABLE_EXCE_HANDLING and WASM_ENABLE_EXCE_HANDLING_SPEC are mutually exclusive"
+#error \
+    "WASM_ENABLE_EXCE_HANDLING and WASM_ENABLE_EXCE_HANDLING_SPEC are mutually exclusive"
 #endif
 
 #if WASM_ENABLE_EXCE_HANDLING_SPEC != 0 && WASM_ENABLE_GC != 0
