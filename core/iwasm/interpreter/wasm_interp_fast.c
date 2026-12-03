@@ -7480,7 +7480,7 @@ wasm_interp_call_func_bytecode(WASMModuleInstance *module,
 #endif
 
 #if WASM_ENABLE_LABELS_AS_VALUES != 0
-        HANDLE_OP(WASM_OP_UNUSED_0x0a)
+        HANDLE_OP(WASM_OP_THROW_REF)
 #if WASM_ENABLE_TAIL_CALL == 0
         HANDLE_OP(WASM_OP_RETURN_CALL)
         HANDLE_OP(WASM_OP_RETURN_CALL_INDIRECT)
@@ -7771,7 +7771,8 @@ wasm_interp_call_func_bytecode(WASMModuleInstance *module,
             local_cell_idx = cur_func->param_cell_num;
             for (i = 0; i < cur_wasm_func->local_count; i++) {
                 if (cur_wasm_func->local_types[i] == VALUE_TYPE_EXTERNREF
-                    || cur_wasm_func->local_types[i] == VALUE_TYPE_FUNCREF) {
+                    || cur_wasm_func->local_types[i] == VALUE_TYPE_FUNCREF
+                    || IS_EXNREF_TYPE(cur_wasm_func->local_types[i])) {
                     *(frame_lp + local_cell_idx) = NULL_REF;
                 }
                 local_cell_idx +=

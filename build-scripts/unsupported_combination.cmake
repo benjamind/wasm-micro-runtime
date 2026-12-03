@@ -82,6 +82,17 @@ if(WAMR_BUILD_EXCE_HANDLING_SPEC EQUAL 1)
   check_classic_interp_error("Unsupported build configuration: EXCE_HANDLING_SPEC + CLASSIC_INTERP")
   check_fast_jit_error("Unsupported build configuration: EXCE_HANDLING_SPEC + FAST_JIT")
   check_llvm_jit_error("Unsupported build configuration: EXCE_HANDLING_SPEC + JIT")
+  # exnref is only implemented as a 32-bit handle so far; GC builds need it
+  # as a GC object.
+  if(WAMR_BUILD_GC EQUAL 1)
+    message(FATAL_ERROR "Unsupported build configuration: EXCE_HANDLING_SPEC + GC")
+  endif()
+  if(WAMR_BUILD_MINI_LOADER EQUAL 1)
+    message(FATAL_ERROR "Unsupported build configuration: EXCE_HANDLING_SPEC + MINI_LOADER")
+  endif()
+  if(DEFINED WAMR_BUILD_REF_TYPES AND WAMR_BUILD_REF_TYPES EQUAL 0)
+    message(FATAL_ERROR "WAMR_BUILD_EXCE_HANDLING_SPEC needs WAMR_BUILD_REF_TYPES=1")
+  endif()
 endif()
 
 if(WAMR_BUILD_GC EQUAL 1)

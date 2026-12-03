@@ -2706,6 +2706,9 @@ wasm_instantiate(WASMModule *module, WASMModuleInstance *parent,
 #if WASM_ENABLE_GC == 0 && WASM_ENABLE_REF_TYPES != 0
                 case VALUE_TYPE_FUNCREF:
                 case VALUE_TYPE_EXTERNREF:
+#if WASM_ENABLE_EXCE_HANDLING_SPEC != 0
+                case VALUE_TYPE_EXNREF:
+#endif
 #endif
                     *(int32 *)global_data = global->initial_value.i32;
                     global_data += sizeof(int32);
@@ -2997,7 +3000,8 @@ wasm_instantiate(WASMModule *module, WASMModuleInstance *parent,
 
 #if WASM_ENABLE_GC == 0
         if (tbl_elem_type != VALUE_TYPE_FUNCREF
-            && tbl_elem_type != VALUE_TYPE_EXTERNREF) {
+            && tbl_elem_type != VALUE_TYPE_EXTERNREF
+            && !IS_EXNREF_TYPE(tbl_elem_type)) {
             set_error_buf(error_buf, error_buf_size,
                           "type mismatch: elements segment does not fit");
             goto fail;

@@ -27,6 +27,17 @@ extern "C" {
 #define VALUE_TYPE_EXTERNREF 0x6F
 #define VALUE_TYPE_VOID 0x40
 
+/* Exception reference, (ref null exn). Only accepted when spec (Wasm 3.0)
+   exception handling is enabled. Without GC it is a 32-bit handle, like
+   funcref and externref, with NULL_REF as the null value. */
+#define VALUE_TYPE_EXNREF 0x69
+
+#if WASM_ENABLE_EXCE_HANDLING_SPEC != 0
+#define IS_EXNREF_TYPE(type) ((type) == VALUE_TYPE_EXNREF)
+#else
+#define IS_EXNREF_TYPE(type) false
+#endif
+
 /* Packed Types */
 #define PACKED_TYPE_I8 0x78
 #define PACKED_TYPE_I16 0x77
@@ -217,6 +228,9 @@ is_table_elem_null(table_elem_type_t elem)
 #define LABEL_TYPE_TRY 4
 #define LABEL_TYPE_CATCH 5
 #define LABEL_TYPE_CATCH_ALL 6
+#endif
+#if WASM_ENABLE_EXCE_HANDLING_SPEC != 0
+#define LABEL_TYPE_TRY_TABLE 7
 #endif
 
 #define WASM_TYPE_FUNC 0
@@ -732,7 +746,7 @@ struct WASMFunction {
     uint32 type_idx;
 #endif
 
-#if WASM_ENABLE_EXCE_HANDLING != 0
+#if WASM_ENABLE_EXCE_HANDLING != 0 || WASM_ENABLE_EXCE_HANDLING_SPEC != 0
     uint32 exception_handler_count;
 #endif
 
@@ -1298,7 +1312,8 @@ wasm_value_type_size_internal(uint8 value_type, uint8 pointer_size)
 #endif
 #if WASM_ENABLE_GC == 0 && WASM_ENABLE_REF_TYPES != 0
     else if (value_type == VALUE_TYPE_FUNCREF
-             || value_type == VALUE_TYPE_EXTERNREF)
+             || value_type == VALUE_TYPE_EXTERNREF
+             || IS_EXNREF_TYPE(value_type))
         return sizeof(uint32);
 #elif WASM_ENABLE_GC != 0
     else if ((value_type >= (uint8)REF_TYPE_ARRAYREF               /* 0x6A */

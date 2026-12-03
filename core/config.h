@@ -648,6 +648,10 @@ unless used elsewhere */
 #error "WASM_ENABLE_EXCE_HANDLING and WASM_ENABLE_EXCE_HANDLING_SPEC are mutually exclusive"
 #endif
 
+#if WASM_ENABLE_EXCE_HANDLING_SPEC != 0 && WASM_ENABLE_GC != 0
+#error "WASM_ENABLE_EXCE_HANDLING_SPEC does not support WASM_ENABLE_GC yet"
+#endif
+
 #ifndef WASM_ENABLE_TAGS
 #define WASM_ENABLE_TAGS 0
 #endif

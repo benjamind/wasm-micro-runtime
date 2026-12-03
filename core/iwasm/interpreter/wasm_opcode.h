@@ -24,7 +24,7 @@ typedef enum WASMOpcode {
     WASM_OP_CATCH = 0x07,       /* catch* */
     WASM_OP_THROW = 0x08,       /* throw of a try catch */
     WASM_OP_RETHROW = 0x09,     /* rethrow of a try catch */
-    WASM_OP_UNUSED_0x0a = 0x0a,
+    WASM_OP_THROW_REF = 0x0a,   /* throw_ref */
 
     WASM_OP_END = 0x0b,                  /* end */
     WASM_OP_BR = 0x0c,                   /* br */
@@ -52,6 +52,10 @@ typedef enum WASMOpcode {
     WASM_OP_GET_GLOBAL_64 = 0x1d,
     WASM_OP_SET_GLOBAL_64 = 0x1e,
     WASM_OP_SET_GLOBAL_AUX_STACK = 0x1f,
+    /* try_table shares 0x1f with the internal WASM_OP_SET_GLOBAL_AUX_STACK:
+       it only appears in input bytecode, and the fast interpreter emits
+       EXT_OP_TRY_TABLE for it */
+    WASM_OP_TRY_TABLE = 0x1f,
 
     /* variable instructions */
     WASM_OP_GET_LOCAL = 0x20,  /* get_local */
@@ -819,7 +823,7 @@ typedef enum WASMAtomicEXTOpcode {
         HANDLE_OPCODE(WASM_OP_CATCH),                /* 0x07 */ \
         HANDLE_OPCODE(WASM_OP_THROW),                /* 0x08 */ \
         HANDLE_OPCODE(WASM_OP_RETHROW),              /* 0x09 */ \
-        HANDLE_OPCODE(WASM_OP_UNUSED_0x0a),          /* 0x0a */ \
+        HANDLE_OPCODE(WASM_OP_THROW_REF),            /* 0x0a */ \
         HANDLE_OPCODE(WASM_OP_END),                  /* 0x0b */ \
         HANDLE_OPCODE(WASM_OP_BR),                   /* 0x0c */ \
         HANDLE_OPCODE(WASM_OP_BR_IF),                /* 0x0d */ \
