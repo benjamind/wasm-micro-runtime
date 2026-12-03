@@ -332,7 +332,7 @@ def test_suite(
         simd_case_list = sorted(suite_path.glob("simd/*.wast"))
         case_list.extend(simd_case_list)
 
-    if gc_flag:
+    if gc_flag and not EH_SPEC_ONLY:
         gc_case_list = sorted(suite_path.glob("gc/*.wast"))
         case_list.extend(gc_case_list)
 

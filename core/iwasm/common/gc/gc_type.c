@@ -80,6 +80,14 @@ wasm_dump_value_type(uint8 type, const WASMRefType *ref_type)
                     case HEAP_TYPE_NOEXTERN:
                         os_printf("noextern");
                         break;
+#if WASM_ENABLE_EXCE_HANDLING_SPEC != 0
+                    case HEAP_TYPE_EXN:
+                        os_printf("exn");
+                        break;
+                    case HEAP_TYPE_NOEXN:
+                        os_printf("noexn");
+                        break;
+#endif
                     default:
                         bh_assert(0);
                         break;
@@ -112,6 +120,14 @@ wasm_dump_value_type(uint8 type, const WASMRefType *ref_type)
         case REF_TYPE_NULLEXTERNREF:
             os_printf("nullexternref");
             break;
+#if WASM_ENABLE_EXCE_HANDLING_SPEC != 0
+        case REF_TYPE_EXNREF:
+            os_printf("exnref");
+            break;
+        case REF_TYPE_NULLEXNREF:
+            os_printf("nullexnref");
+            break;
+#endif
         default:
             bh_assert(0);
     }
@@ -715,6 +731,7 @@ wasm_reftype_size(uint8 type)
               && type <= (uint8)REF_TYPE_NULLFUNCREF)
              || (type >= (uint8)REF_TYPE_HT_NULLABLE
                  && type <= (uint8)REF_TYPE_HT_NON_NULLABLE)
+             || IS_GC_EXN_REFTYPE(type)
 #if WASM_ENABLE_STRINGREF != 0
              || (type >= (uint8)REF_TYPE_STRINGVIEWWTF8
                  && type <= (uint8)REF_TYPE_STRINGREF)
@@ -903,6 +920,25 @@ wasm_is_reftype_supers_of_noextern(uint8 type)
                : false;
 }
 
+#if WASM_ENABLE_EXCE_HANDLING_SPEC != 0
+/* Whether a nullable type is a super type of exnref: only exnref itself */
+inline static bool
+wasm_is_reftype_supers_of_exn(uint8 type, const WASMRefType *ref_type)
+{
+    (void)ref_type;
+    return type == REF_TYPE_EXNREF ? true : false;
+}
+
+/* Whether a nullable type is a super type of nullexnref */
+inline static bool
+wasm_is_reftype_supers_of_noexn(uint8 type, const WASMRefType *ref_type)
+{
+    (void)ref_type;
+    return (type == REF_TYPE_NULLEXNREF || type == REF_TYPE_EXNREF) ? true
+                                                                    : false;
+}
+#endif
+
 /* Whether type1 is one of super types of type2 */
 static bool
 wasm_type_is_supers_of(const WASMType *type1, const WASMType *type2)
@@ -996,6 +1032,16 @@ wasm_reftype_is_subtype_of(uint8 type1, const WASMRefType *ref_type1,
     else if (type1 == REF_TYPE_NULLEXTERNREF) {
         return wasm_is_reftype_supers_of_noextern(type2);
     }
+#if WASM_ENABLE_EXCE_HANDLING_SPEC != 0
+    else if (type1 == REF_TYPE_EXNREF) {
+        /* exn <: exn */
+        return wasm_is_reftype_supers_of_exn(type2, ref_type2);
+    }
+    else if (type1 == REF_TYPE_NULLEXNREF) {
+        /* noexn <: [noexn, exn] */
+        return wasm_is_reftype_supers_of_noexn(type2, ref_type2);
+    }
+#endif
 #if WASM_ENABLE_STRINGREF != 0
     else if (type1 == REF_TYPE_STRINGREF) {
         return wasm_is_reftype_supers_of_string(type2);
@@ -1206,6 +1252,19 @@ wasm_reftype_is_subtype_of(uint8 type1, const WASMRefType *ref_type1,
                     return wasm_is_reftype_supers_of_nofunc(type2, NULL, types,
                                                             type_count);
                 }
+#if WASM_ENABLE_EXCE_HANDLING_SPEC != 0
+                else if (heap_type == HEAP_TYPE_EXN) {
+                    /* (ref exn) <: exnref */
+                    return type2 == REF_TYPE_EXNREF ? true : false;
+                }
+                else if (heap_type == HEAP_TYPE_NOEXN) {
+                    /* (ref noexn) <: [nullexnref, exnref] */
+                    return (type2 == REF_TYPE_NULLEXNREF
+                            || type2 == REF_TYPE_EXNREF)
+                               ? true
+                               : false;
+                }
+#endif
                 else {
                     bh_assert(0);
                 }

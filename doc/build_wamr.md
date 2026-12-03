@@ -397,7 +397,7 @@ The SIMDe library is pulled in automatically when both `WAMR_BUILD_SIMD` and `WA
 - **WAMR_BUILD_EXCE_HANDLING_SPEC**=1/0, default to off.
 
 > [!NOTE]
-> Work in progress. Enables exception handling as finalized in Wasm 3.0 (`try_table`, `throw`, `throw_ref`, `exnref`). It is being implemented for the fast interpreter only; it cannot be combined with `WAMR_BUILD_EXCE_HANDLING`, AOT, fast JIT, LLVM JIT, or a classic-interpreter-only build.
+> Work in progress. Enables exception handling as finalized in Wasm 3.0 (`try_table`, `throw`, `throw_ref`, `exnref`). It is being implemented for the fast interpreter only; it cannot be combined with `WAMR_BUILD_EXCE_HANDLING`, AOT, fast JIT, LLVM JIT, or a classic-interpreter-only build. It works with and without `WAMR_BUILD_GC`: with GC an `exnref` is a GC object, without GC it is a handle into a runtime-wide exception store.
 
 ### **Garbage Collection**
 

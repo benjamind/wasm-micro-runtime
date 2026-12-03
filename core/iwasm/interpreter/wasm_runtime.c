@@ -2254,6 +2254,16 @@ wasm_traverse_gc_rootset(WASMExecEnv *exec_env, void *heap)
     if (!ret)
         return ret;
 
+#if WASM_ENABLE_EXCE_HANDLING_SPEC != 0
+    /* the exception being propagated */
+    if (exec_env->has_cur_exn && exec_env->cur_exn) {
+        if (0
+            != mem_allocator_add_root((mem_allocator_t)heap,
+                                      (WASMObjectRef)exec_env->cur_exn))
+            return false;
+    }
+#endif
+
     return wasm_interp_traverse_gc_rootset(exec_env, heap);
 }
 #endif /* end of WASM_ENABLE_GC != 0 */
@@ -5225,6 +5235,7 @@ wasm_get_module_name(WASMModule *module)
 }
 
 #if WASM_ENABLE_EXCE_HANDLING_SPEC != 0
+#if WASM_ENABLE_GC == 0
 static korp_mutex exn_store_lock;
 static WASMExnObj **exn_store;
 static uint32 exn_store_capacity;
@@ -5256,13 +5267,17 @@ wasm_exn_store_destroy(void)
     os_mutex_destroy(&exn_store_lock);
 }
 
-uint32
-wasm_exn_new(WASMExecEnv *exec_env, WASMTagInstance *tag, uint32 cell_num)
+WASMExnRef
+wasm_exn_new(WASMExecEnv *exec_env, WASMModuleInstance *module_inst,
+             WASMTagInstance *tag, const WASMFuncType *tag_type)
 {
+    uint32 cell_num = tag_type->param_cell_num;
     uint64 size =
         offsetof(WASMExnObj, cells) + sizeof(uint32) * (uint64)cell_num;
     WASMExnObj *exn;
     uint32 handle = NULL_REF, i;
+
+    (void)module_inst;
 
     if (size > UINT32_MAX || !(exn = wasm_runtime_malloc((uint32)size)))
         return NULL_REF;
@@ -5303,7 +5318,7 @@ wasm_exn_new(WASMExecEnv *exec_env, WASMTagInstance *tag, uint32 cell_num)
 }
 
 WASMExnObj *
-wasm_exn_get(uint32 handle)
+wasm_exn_get(WASMExnRef handle)
 {
     WASMExnObj *exn = NULL;
     os_mutex_lock(&exn_store_lock);
@@ -5377,6 +5392,43 @@ wasm_exn_reclaim(WASMExecEnv *exec_env)
 
     exec_env->has_cur_exn = false;
 }
+
+#else  /* else of WASM_ENABLE_GC == 0 */
+/* With GC, exceptions are GC objects: the GC frees them */
+bool
+wasm_exn_store_init(void)
+{
+    return wasm_exn_obj_rtt_type_init();
+}
+
+void
+wasm_exn_store_destroy(void)
+{
+    wasm_exn_obj_rtt_type_destroy();
+}
+
+WASMExnRef
+wasm_exn_new(WASMExecEnv *exec_env, WASMModuleInstance *module_inst,
+             WASMTagInstance *tag, const WASMFuncType *tag_type)
+{
+    (void)exec_env;
+    return wasm_exn_obj_new_internal(module_inst->e->common.gc_heap_handle, tag,
+                                     tag_type);
+}
+
+WASMExnObj *
+wasm_exn_get(WASMExnRef exn_ref)
+{
+    return exn_ref;
+}
+
+void
+wasm_exn_reclaim(WASMExecEnv *exec_env)
+{
+    exec_env->has_cur_exn = false;
+    exec_env->cur_exn = NULL;
+}
+#endif /* end of WASM_ENABLE_GC == 0 */
 
 WASMTagInstance *
 wasm_get_canonical_tag(WASMModuleInstance *module_inst, uint32 tag_index)

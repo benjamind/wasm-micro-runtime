@@ -599,6 +599,7 @@ wasm_lookup_tag(const WASMModuleInstance *module_inst, const char *name,
 #endif
 
 #if WASM_ENABLE_EXCE_HANDLING_SPEC != 0
+#if WASM_ENABLE_GC == 0
 /*
  * A thrown exception (Wasm 3.0 exception handling). Without GC, an exnref is
  * a 32-bit handle into a runtime-wide store of these objects.
@@ -614,6 +615,16 @@ typedef struct WASMExnObj {
     uint32 cells[1];
 } WASMExnObj;
 
+/* An exnref value: a handle, NULL_REF for null */
+typedef uint32 WASMExnRef;
+#define WASM_EXN_REF_NULL NULL_REF
+#else
+/* With GC, an exnref is a reference to a GC object, see gc_object.h */
+typedef WASMExnObject WASMExnObj;
+typedef WASMExnObj *WASMExnRef;
+#define WASM_EXN_REF_NULL NULL
+#endif
+
 /* message of the module exception when a wasm exception reaches native
    code uncaught */
 #define WASM_UNCAUGHT_EXCEPTION_MSG "uncaught wasm exception"
@@ -624,18 +635,21 @@ wasm_exn_store_init(void);
 void
 wasm_exn_store_destroy(void);
 
-/* Return the exnref handle of a new exception, or NULL_REF on failure */
-uint32
-wasm_exn_new(struct WASMExecEnv *exec_env, WASMTagInstance *tag,
-             uint32 cell_num);
+/* Return a new exception of the tag whose type is tag_type, with a zeroed
+   payload, or WASM_EXN_REF_NULL on failure. With GC, it is allocated from
+   the GC heap of module_inst. */
+WASMExnRef
+wasm_exn_new(struct WASMExecEnv *exec_env, WASMModuleInstance *module_inst,
+             WASMTagInstance *tag, const WASMFuncType *tag_type);
 
 WASMExnObj *
-wasm_exn_get(uint32 handle);
+wasm_exn_get(WASMExnRef exn_ref);
 
 /*
- * Free the exceptions created by exec_env that are not referenced from an
- * exnref global or table of its module instance (or its sub-module
- * instances). Called when the outermost wasm call of exec_env returns.
+ * Called when the outermost wasm call of exec_env returns: drop the
+ * exception that left wasm uncaught, if any. Without GC, also free the
+ * exceptions created by exec_env that are not referenced from an exnref
+ * global or table of its module instance (or its sub-module instances).
  */
 void
 wasm_exn_reclaim(struct WASMExecEnv *exec_env);

@@ -543,12 +543,14 @@ wasm_runtime_env_init(void)
     if (!wasm_externref_map_init()) {
         goto fail8;
     }
+#endif
 #if WASM_ENABLE_EXCE_HANDLING_SPEC != 0
     if (!wasm_exn_store_init()) {
+#if WASM_ENABLE_GC == 0 && WASM_ENABLE_REF_TYPES != 0
         wasm_externref_map_destroy();
+#endif
         goto fail8;
     }
-#endif
 #endif
 
 #if WASM_ENABLE_FAST_JIT != 0
@@ -586,14 +588,15 @@ fail10:
 #endif
 #if WASM_ENABLE_FAST_JIT != 0
 fail9:
-#if WASM_ENABLE_GC == 0 && WASM_ENABLE_REF_TYPES != 0
-    wasm_externref_map_destroy();
 #if WASM_ENABLE_EXCE_HANDLING_SPEC != 0
     wasm_exn_store_destroy();
 #endif
-#endif
-#endif
 #if WASM_ENABLE_GC == 0 && WASM_ENABLE_REF_TYPES != 0
+    wasm_externref_map_destroy();
+#endif
+#endif
+#if (WASM_ENABLE_GC == 0 && WASM_ENABLE_REF_TYPES != 0) \
+    || WASM_ENABLE_EXCE_HANDLING_SPEC != 0
 fail8:
 #endif
 #if WASM_ENABLE_AOT != 0
@@ -689,11 +692,11 @@ wasm_runtime_init()
 static void
 wasm_runtime_destroy_internal(void)
 {
-#if WASM_ENABLE_GC == 0 && WASM_ENABLE_REF_TYPES != 0
-    wasm_externref_map_destroy();
 #if WASM_ENABLE_EXCE_HANDLING_SPEC != 0
     wasm_exn_store_destroy();
 #endif
+#if WASM_ENABLE_GC == 0 && WASM_ENABLE_REF_TYPES != 0
+    wasm_externref_map_destroy();
 #endif
 
 #if WASM_ENABLE_AOT != 0

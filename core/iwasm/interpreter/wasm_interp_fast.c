@@ -1858,22 +1858,26 @@ wasm_interp_call_func_bytecode(WASMModuleInstance *module,
 
             HANDLE_OP(WASM_OP_THROW)
             {
-                uint32 tag_index = read_uint32(frame_ip), exn_handle, cell_pos;
+                uint32 tag_index = read_uint32(frame_ip), cell_pos;
                 WASMTagInstance *local_tag = &module->e->tags[tag_index];
                 WASMFuncType *tag_type = local_tag->is_import_tag
                                              ? local_tag->u.tag_import->tag_type
                                              : local_tag->u.tag->tag_type;
+                WASMExnRef exn_ref;
                 WASMExnObj *exn;
                 int32 k;
 
-                exn_handle = wasm_exn_new(
-                    exec_env, wasm_get_canonical_tag(module, tag_index),
-                    tag_type->param_cell_num);
-                if (exn_handle == NULL_REF) {
+                /* with GC, the allocation may collect garbage: the payload
+                   values are still rooted in the frame */
+                SYNC_ALL_TO_FRAME();
+                exn_ref = wasm_exn_new(
+                    exec_env, module, wasm_get_canonical_tag(module, tag_index),
+                    tag_type);
+                if (exn_ref == WASM_EXN_REF_NULL) {
                     wasm_set_exception(module, "allocate memory failed");
                     goto got_exception;
                 }
-                exn = wasm_exn_get(exn_handle);
+                exn = wasm_exn_get(exn_ref);
 
                 /* payload offsets are emitted from the last param down */
                 cell_pos = tag_type->param_cell_num;
@@ -1883,21 +1887,30 @@ wasm_interp_call_func_bytecode(WASMModuleInstance *module,
                     int16 src = GET_OFFSET();
                     cell_pos -= cell_num;
                     word_copy(exn->cells + cell_pos, frame_lp + src, cell_num);
+#if WASM_ENABLE_GC != 0
+                    /* the value is popped, the exception now holds it */
+                    if (wasm_is_type_reftype(tag_type->types[k]))
+                        CLEAR_FRAME_REF((unsigned)src);
+#endif
                 }
 
-                exec_env->cur_exn = exn_handle;
+                exec_env->cur_exn = exn_ref;
                 exec_env->has_cur_exn = true;
                 goto find_exn_handler;
             }
 
             HANDLE_OP(WASM_OP_THROW_REF)
             {
-                uint32 exn_handle = frame_lp[GET_OFFSET()];
-                if (exn_handle == NULL_REF) {
+#if WASM_ENABLE_GC != 0
+                WASMExnRef exn_ref = (WASMExnRef)POP_REF();
+#else
+                WASMExnRef exn_ref = frame_lp[GET_OFFSET()];
+#endif
+                if (exn_ref == WASM_EXN_REF_NULL) {
                     wasm_set_exception(module, "null exception reference");
                     goto got_exception;
                 }
-                exec_env->cur_exn = exn_handle;
+                exec_env->cur_exn = exn_ref;
                 exec_env->has_cur_exn = true;
                 goto find_exn_handler;
             }
@@ -7916,7 +7929,7 @@ wasm_interp_call_func_bytecode(WASMModuleInstance *module,
          * the end of the record. frame_ip is the address after the throwing
          * instruction, or after the call for an exception from a callee.
          */
-        WASMExnObj *exn = wasm_exn_get(exec_env->cur_exn);
+        WASMExnObj *exn = wasm_exn_get((WASMExnRef)exec_env->cur_exn);
         bh_assert(exn);
 
         while (true) {
@@ -7940,6 +7953,8 @@ wasm_interp_call_func_bytecode(WASMModuleInstance *module,
                     uint32 kind = read_uint32(rec_ip);
                     uint32 tag_index = read_uint32(rec_ip);
                     uint32 value_count = read_uint32(rec_ip);
+                    uint32 base = read_uint32(rec_ip);
+                    uint32 stack_end = read_uint32(rec_ip);
                     uint8 *values = rec_ip;
                     uint8 *target;
                     bool is_ref = (kind == 0x01 || kind == 0x03);
@@ -7955,17 +7970,41 @@ wasm_interp_call_func_bytecode(WASMModuleInstance *module,
                                != exn->tag)
                         continue;
 
+#if WASM_ENABLE_GC != 0
+                    /* the operand stack above the label is dropped: clear
+                       its ref flags so that stale slots aren't scanned */
+                    if (base < stack_end)
+                        memset(frame_ref + base, 0, stack_end - base);
+#else
+                    (void)base;
+                    (void)stack_end;
+#endif
+
                     for (v = 0; v < value_count; v++) {
                         uint32 cell_num = read_uint32(values);
                         int16 dst = *(int16 *)values;
+#if WASM_ENABLE_GC != 0
+                        bool value_is_ref =
+                            (cell_num & EH_RECORD_VALUE_IS_REF) ? true : false;
+                        cell_num &= ~EH_RECORD_VALUE_IS_REF;
+#endif
                         values += sizeof(int16);
                         if (is_ref && v == value_count - 1) {
+#if WASM_ENABLE_GC != 0
+                            PUT_REF_TO_ADDR(frame_lp + dst, exn);
+                            SET_FRAME_REF(dst);
+#else
                             frame_lp[dst] = exec_env->cur_exn;
+#endif
                         }
                         else {
                             word_copy(frame_lp + dst, exn->cells + cell_pos,
                                       cell_num);
                             cell_pos += cell_num;
+#if WASM_ENABLE_GC != 0
+                            if (value_is_ref)
+                                SET_FRAME_REF(dst);
+#endif
                         }
                     }
 
@@ -8178,11 +8217,6 @@ wasm_interp_call_wasm(WASMModuleInstance *module_inst, WASMExecEnv *exec_env,
         for (i = 0; i < function->ret_cell_num; i++)
             argv[i] = *(frame->lp + i);
     }
-#if WASM_ENABLE_EXCE_HANDLING_SPEC != 0
-    /* outermost wasm call of this exec env: free unreachable exceptions */
-    if (!prev_frame)
-        wasm_exn_reclaim(exec_env);
-#endif
     else {
 #if WASM_ENABLE_DUMP_CALL_STACK != 0
         if (wasm_interp_create_call_stack(exec_env)) {
@@ -8190,6 +8224,11 @@ wasm_interp_call_wasm(WASMModuleInstance *module_inst, WASMExecEnv *exec_env,
         }
 #endif
     }
+#if WASM_ENABLE_EXCE_HANDLING_SPEC != 0
+    /* outermost wasm call of this exec env: free unreachable exceptions */
+    if (!prev_frame)
+        wasm_exn_reclaim(exec_env);
+#endif
 
     wasm_exec_env_set_cur_frame(exec_env, prev_frame);
     FREE_FRAME(exec_env, frame);

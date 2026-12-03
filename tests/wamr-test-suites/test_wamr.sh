@@ -622,8 +622,15 @@ function spec_test()
 
         # Dec 2, 2026
         git reset --hard 0a38e3e27f2e92f6baac48ec479c33b47941f34d || exit 1
-        # comment out the cases that need GC
-        git apply --ignore-whitespace ../../spec-test-script/exception_handling_spec.patch || exit 1
+        if [[ ${ENABLE_GC} == 1 ]]; then
+            # wabt can't parse the GC syntax of some cases, use the
+            # reference interpreter to convert them
+            compile_reference_interpreter
+            git apply --ignore-whitespace ../../spec-test-script/exception_handling_spec_gc.patch || exit 1
+        else
+            # comment out the cases that need GC
+            git apply --ignore-whitespace ../../spec-test-script/exception_handling_spec.patch || exit 1
+        fi
     elif [ ${ENABLE_EH} == 1 ]; then
         echo "checkout exception-handling test cases"
 
