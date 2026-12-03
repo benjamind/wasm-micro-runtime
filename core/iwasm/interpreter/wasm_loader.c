@@ -528,65 +528,62 @@ fail:
 }
 
 #if WASM_ENABLE_GC != 0
-static void
-destroy_init_expr_data_recursive(WASMModule *module, void *data)
+/* The INIT_EXPR_TYPE_XXX of a constant expression stack entry */
+static uint8
+const_expr_kind(uint8 flag, uint8 gc_opcode)
 {
-    WASMStructNewInitValues *struct_init_values =
-        (WASMStructNewInitValues *)data;
-    WASMArrayNewInitValues *array_init_values = (WASMArrayNewInitValues *)data;
-    WASMType *wasm_type;
-    uint32 i;
+    if (flag != WASM_OP_GC_PREFIX)
+        return flag;
+
+    switch (gc_opcode) {
+        case WASM_OP_STRUCT_NEW:
+            return INIT_EXPR_TYPE_STRUCT_NEW;
+        case WASM_OP_STRUCT_NEW_DEFAULT:
+            return INIT_EXPR_TYPE_STRUCT_NEW_DEFAULT;
+        case WASM_OP_ARRAY_NEW:
+            return INIT_EXPR_TYPE_ARRAY_NEW;
+        case WASM_OP_ARRAY_NEW_DEFAULT:
+            return INIT_EXPR_TYPE_ARRAY_NEW_DEFAULT;
+        case WASM_OP_ARRAY_NEW_FIXED:
+            return INIT_EXPR_TYPE_ARRAY_NEW_FIXED;
+        case WASM_OP_REF_I31:
+            return INIT_EXPR_TYPE_I31_NEW;
+        default:
+            bh_assert(0);
+            return 0;
+    }
+}
+
+/* Free the init values of struct.new, array.new and array.new_fixed, and
+   those nested in them. Other kinds own no memory. */
+static void
+destroy_init_expr_data_recursive(uint8 kind, void *data)
+{
+    uint32 i, count;
 
     if (!data)
         return;
 
-    wasm_type = module->types[struct_init_values->type_idx];
+    if (kind == INIT_EXPR_TYPE_STRUCT_NEW) {
+        WASMStructNewInitValues *init_values = data;
 
-    /* The data can only be type of `WASMStructNewInitValues *`
-       or `WASMArrayNewInitValues *` */
-    bh_assert(wasm_type->type_flag == WASM_TYPE_STRUCT
-              || wasm_type->type_flag == WASM_TYPE_ARRAY);
-
-    if (wasm_type->type_flag == WASM_TYPE_STRUCT) {
-        WASMStructType *struct_type = (WASMStructType *)wasm_type;
-        WASMRefType *ref_type;
-        uint8 field_type;
-
-        uint16 ref_type_map_index = 0;
-        for (i = 0; i < struct_init_values->count; i++) {
-            field_type = struct_type->fields[i].field_type;
-            if (wasm_is_type_multi_byte_type(field_type))
-                ref_type =
-                    struct_type->ref_type_maps[ref_type_map_index++].ref_type;
-            else
-                ref_type = NULL;
-            if (wasm_reftype_is_subtype_of(field_type, ref_type,
-                                           REF_TYPE_STRUCTREF, NULL,
-                                           module->types, module->type_count)
-                || wasm_reftype_is_subtype_of(
-                    field_type, ref_type, REF_TYPE_ARRAYREF, NULL,
-                    module->types, module->type_count)) {
-                destroy_init_expr_data_recursive(
-                    module, struct_init_values->fields[i].data);
-            }
+        for (i = 0; i < init_values->count; i++) {
+            destroy_init_expr_data_recursive(init_values->field_kinds[i],
+                                             init_values->fields[i].data);
         }
     }
-    else if (wasm_type->type_flag == WASM_TYPE_ARRAY) {
-        WASMArrayType *array_type = (WASMArrayType *)wasm_type;
-        WASMRefType *elem_ref_type = array_type->elem_ref_type;
-        uint8 elem_type = array_type->elem_type;
+    else if (kind == INIT_EXPR_TYPE_ARRAY_NEW
+             || kind == INIT_EXPR_TYPE_ARRAY_NEW_FIXED) {
+        WASMArrayNewInitValues *init_values = data;
 
-        for (i = 0; i < array_init_values->length; i++) {
-            if (wasm_reftype_is_subtype_of(elem_type, elem_ref_type,
-                                           REF_TYPE_STRUCTREF, NULL,
-                                           module->types, module->type_count)
-                || wasm_reftype_is_subtype_of(
-                    elem_type, elem_ref_type, REF_TYPE_ARRAYREF, NULL,
-                    module->types, module->type_count)) {
-                destroy_init_expr_data_recursive(
-                    module, array_init_values->elem_data[i].data);
-            }
+        count = kind == INIT_EXPR_TYPE_ARRAY_NEW ? 1 : init_values->length;
+        for (i = 0; i < count; i++) {
+            destroy_init_expr_data_recursive(init_values->elem_kinds[i],
+                                             init_values->elem_data[i].data);
         }
+    }
+    else {
+        return;
     }
 
     wasm_runtime_free(data);
@@ -650,11 +647,34 @@ fail:
         && (cur_value->gc_opcode == WASM_OP_STRUCT_NEW
             || cur_value->gc_opcode == WASM_OP_ARRAY_NEW
             || cur_value->gc_opcode == WASM_OP_ARRAY_NEW_FIXED)) {
-        destroy_init_expr_data_recursive(ctx->module, cur_value->value.data);
+        destroy_init_expr_data_recursive(
+            const_expr_kind(cur_value->flag, cur_value->gc_opcode),
+            cur_value->value.data);
     }
     return false;
 #endif
 }
+
+#if WASM_ENABLE_GC != 0
+/* Pop a value nested in struct.new or array.new*, recording its kind */
+static bool
+pop_nested_const_expr(ConstExprContext *ctx, uint8 type, WASMRefType *ref_type,
+                      uint8 *p_kind, WASMValue *p_value, char *error_buf,
+                      uint32 error_buf_size)
+{
+    uint8 flag = 0, gc_opcode = 0;
+
+    if (!pop_const_expr_stack(ctx, &flag, type, ref_type, &gc_opcode, p_value,
+#if WASM_ENABLE_EXTENDED_CONST_EXPR != 0
+                              NULL,
+#endif
+                              error_buf, error_buf_size))
+        return false;
+
+    *p_kind = const_expr_kind(flag, gc_opcode);
+    return true;
+}
+#endif
 
 static void
 destroy_const_expr_stack(ConstExprContext *ctx, bool free_exprs)
@@ -667,8 +687,9 @@ destroy_const_expr_stack(ConstExprContext *ctx, bool free_exprs)
             && (ctx->stack[i].gc_opcode == WASM_OP_STRUCT_NEW
                 || ctx->stack[i].gc_opcode == WASM_OP_ARRAY_NEW
                 || ctx->stack[i].gc_opcode == WASM_OP_ARRAY_NEW_FIXED)) {
-            destroy_init_expr_data_recursive(ctx->module,
-                                             ctx->stack[i].value.data);
+            destroy_init_expr_data_recursive(
+                const_expr_kind(ctx->stack[i].flag, ctx->stack[i].gc_opcode),
+                ctx->stack[i].value.data);
         }
     }
 #endif
@@ -697,7 +718,8 @@ destroy_init_expr(WASMModule *module, InitializerExpression *expr)
     if (expr->init_expr_type == INIT_EXPR_TYPE_STRUCT_NEW
         || expr->init_expr_type == INIT_EXPR_TYPE_ARRAY_NEW
         || expr->init_expr_type == INIT_EXPR_TYPE_ARRAY_NEW_FIXED) {
-        destroy_init_expr_data_recursive(module, expr->u.unary.v.data);
+        destroy_init_expr_data_recursive(expr->init_expr_type,
+                                         expr->u.unary.v.data);
     }
 #endif
 
@@ -1199,14 +1221,19 @@ load_init_expr(WASMModule *module, const uint8 **p_buf, const uint8 *buf_end,
                         }
                         field_count = struct_type->field_count;
 
+                        /* the field kinds follow the fields */
                         if (!(struct_init_values = loader_malloc(
                                   offsetof(WASMStructNewInitValues, fields)
-                                      + (uint64)field_count * sizeof(WASMValue),
+                                      + (uint64)field_count
+                                            * (sizeof(WASMValue)
+                                               + sizeof(uint8)),
                                   error_buf, error_buf_size))) {
                             goto fail;
                         }
                         struct_init_values->type_idx = type_idx;
                         struct_init_values->count = field_count;
+                        struct_init_values->field_kinds =
+                            (uint8 *)(struct_init_values->fields + field_count);
 
                         for (i = field_count; i > 0; i--) {
                             WASMRefType *field_ref_type = NULL;
@@ -1223,16 +1250,14 @@ load_init_expr(WASMModule *module, const uint8 **p_buf, const uint8 *buf_end,
                                 field_type = VALUE_TYPE_I32;
                             }
 
-                            if (!pop_const_expr_stack(
-                                    &const_expr_ctx, NULL, field_type,
-                                    field_ref_type, NULL,
+                            if (!pop_nested_const_expr(
+                                    &const_expr_ctx, field_type, field_ref_type,
+                                    &struct_init_values->field_kinds[field_idx],
                                     &struct_init_values->fields[field_idx],
-#if WASM_ENABLE_EXTENDED_CONST_EXPR != 0
-                                    NULL,
-#endif
                                     error_buf, error_buf_size)) {
                                 destroy_init_expr_data_recursive(
-                                    module, struct_init_values);
+                                    INIT_EXPR_TYPE_STRUCT_NEW,
+                                    struct_init_values);
                                 goto fail;
                             }
                         }
@@ -1248,7 +1273,8 @@ load_init_expr(WASMModule *module, const uint8 **p_buf, const uint8 *buf_end,
 #endif
                                 error_buf, error_buf_size)) {
                             destroy_init_expr_data_recursive(
-                                module, struct_init_values);
+                                    INIT_EXPR_TYPE_STRUCT_NEW,
+                                    struct_init_values);
                             goto fail;
                         }
                         break;
@@ -1271,7 +1297,6 @@ load_init_expr(WASMModule *module, const uint8 **p_buf, const uint8 *buf_end,
                         }
 
                         cur_value.type_index = type_idx;
-                        cur_value.data = NULL;
                         wasm_set_refheaptype_typeidx(
                             &cur_ref_type.ref_ht_typeidx, false, type_idx);
                         if (!push_const_expr_stack(
@@ -1336,9 +1361,9 @@ load_init_expr(WASMModule *module, const uint8 **p_buf, const uint8 *buf_end,
                                     goto fail;
                                 }
 
-                                size =
-                                    sizeof(WASMArrayNewInitValues)
-                                    + sizeof(WASMValue) * (uint64)len_val.i32;
+                                /* one element value and its kind */
+                                size = sizeof(WASMArrayNewInitValues)
+                                       + sizeof(uint8);
                                 if (!(array_init_values = loader_malloc(
                                           size, error_buf, error_buf_size))) {
                                     goto fail;
@@ -1346,17 +1371,18 @@ load_init_expr(WASMModule *module, const uint8 **p_buf, const uint8 *buf_end,
 
                                 array_init_values->type_idx = type_idx;
                                 array_init_values->length = len_val.i32;
+                                array_init_values->elem_kinds =
+                                    (uint8 *)(array_init_values->elem_data + 1);
 
-                                if (!pop_const_expr_stack(
-                                        &const_expr_ctx, NULL, elem_type,
-                                        elem_ref_type, NULL,
+                                if (!pop_nested_const_expr(
+                                        &const_expr_ctx, elem_type,
+                                        elem_ref_type,
+                                        &array_init_values->elem_kinds[0],
                                         &array_init_values->elem_data[0],
-#if WASM_ENABLE_EXTENDED_CONST_EXPR != 0
-                                        NULL,
-#endif
                                         error_buf, error_buf_size)) {
                                     destroy_init_expr_data_recursive(
-                                        module, array_init_values);
+                                        INIT_EXPR_TYPE_ARRAY_NEW,
+                                        array_init_values);
                                     goto fail;
                                 }
 
@@ -1367,10 +1393,13 @@ load_init_expr(WASMModule *module, const uint8 **p_buf, const uint8 *buf_end,
                                 uint32 len;
                                 read_leb_uint32(p, p_end, len);
 
+                                /* the element kinds follow the elements */
                                 total_size =
                                     (uint64)offsetof(WASMArrayNewInitValues,
                                                      elem_data)
-                                    + (uint64)sizeof(WASMValue) * len;
+                                    + (uint64)(sizeof(WASMValue)
+                                               + sizeof(uint8))
+                                          * len;
                                 if (!(array_init_values =
                                           loader_malloc(total_size, error_buf,
                                                         error_buf_size))) {
@@ -1379,19 +1408,22 @@ load_init_expr(WASMModule *module, const uint8 **p_buf, const uint8 *buf_end,
 
                                 array_init_values->type_idx = type_idx;
                                 array_init_values->length = len;
+                                array_init_values->elem_kinds =
+                                    (uint8 *)(array_init_values->elem_data
+                                              + len);
 
                                 for (i = len; i > 0; i--) {
-                                    if (!pop_const_expr_stack(
-                                            &const_expr_ctx, NULL, elem_type,
-                                            elem_ref_type, NULL,
+                                    if (!pop_nested_const_expr(
+                                            &const_expr_ctx, elem_type,
+                                            elem_ref_type,
+                                            &array_init_values
+                                                 ->elem_kinds[i - 1],
                                             &array_init_values
                                                  ->elem_data[i - 1],
-#if WASM_ENABLE_EXTENDED_CONST_EXPR != 0
-                                            NULL,
-#endif
                                             error_buf, error_buf_size)) {
                                         destroy_init_expr_data_recursive(
-                                            module, array_init_values);
+                                            INIT_EXPR_TYPE_ARRAY_NEW_FIXED,
+                                            array_init_values);
                                         goto fail;
                                     }
                                 }
@@ -1431,7 +1463,8 @@ load_init_expr(WASMModule *module, const uint8 **p_buf, const uint8 *buf_end,
                                 error_buf, error_buf_size)) {
                             if (array_init_values) {
                                 destroy_init_expr_data_recursive(
-                                    module, array_init_values);
+                                    const_expr_kind(flag, (uint8)opcode1),
+                                    array_init_values);
                             }
                             goto fail;
                         }
@@ -1538,29 +1571,8 @@ load_init_expr(WASMModule *module, const uint8 **p_buf, const uint8 *buf_end,
 
 #if WASM_ENABLE_GC != 0
     if (init_expr->init_expr_type == WASM_OP_GC_PREFIX) {
-        switch (opcode) {
-            case WASM_OP_STRUCT_NEW:
-                init_expr->init_expr_type = INIT_EXPR_TYPE_STRUCT_NEW;
-                break;
-            case WASM_OP_STRUCT_NEW_DEFAULT:
-                init_expr->init_expr_type = INIT_EXPR_TYPE_STRUCT_NEW_DEFAULT;
-                break;
-            case WASM_OP_ARRAY_NEW:
-                init_expr->init_expr_type = INIT_EXPR_TYPE_ARRAY_NEW;
-                break;
-            case WASM_OP_ARRAY_NEW_DEFAULT:
-                init_expr->init_expr_type = INIT_EXPR_TYPE_ARRAY_NEW_DEFAULT;
-                break;
-            case WASM_OP_ARRAY_NEW_FIXED:
-                init_expr->init_expr_type = INIT_EXPR_TYPE_ARRAY_NEW_FIXED;
-                break;
-            case WASM_OP_REF_I31:
-                init_expr->init_expr_type = INIT_EXPR_TYPE_I31_NEW;
-                break;
-            default:
-                bh_assert(0);
-                break;
-        }
+        init_expr->init_expr_type =
+            const_expr_kind(WASM_OP_GC_PREFIX, (uint8)opcode);
     }
 #endif /* end of WASM_ENABLE_GC != 0 */
 

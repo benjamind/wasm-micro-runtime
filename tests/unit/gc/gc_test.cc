@@ -131,3 +131,43 @@ TEST_F(WasmGCTest, Test_get_table_func_inst_rejects_non_func_ref)
     wasm_runtime_destroy_exec_env(exec_env);
     wasm_runtime_deinstantiate(module_inst);
 }
+
+TEST_F(WasmGCTest, Test_const_expr_nested_values)
+{
+    const struct {
+        const char *name;
+        uint32 result;
+    } cases[] = {
+        { "funcref_field_is_null", 0 },
+        { "null_func_field_is_null", 1 },
+        { "null_struct_field_is_null", 1 },
+        { "nested_default", 0 },
+        { "default_has_its_type", 1 },
+        { "array_field", 6 },
+        { "structref_field", 9 },
+        { "i31_field", 11 },
+        { "funcref_array", 7 },
+        { "global_get_field", 7 },
+        { "table_elem_funcref_field", 7 },
+    };
+
+    ASSERT_TRUE(load_wasm_file("const_expr_nested.wasm")) << error_buf;
+    module_inst = wasm_runtime_instantiate(module, 8192, 8192, error_buf,
+                                           sizeof(error_buf));
+    ASSERT_NE(module_inst, nullptr) << error_buf;
+    exec_env = wasm_runtime_create_exec_env(module_inst, 8192);
+    ASSERT_NE(exec_env, nullptr);
+
+    for (const auto &c : cases) {
+        uint32 argv[1] = { 0xdeadbeef };
+
+        func_inst = wasm_runtime_lookup_function(module_inst, c.name);
+        ASSERT_NE(func_inst, nullptr) << c.name;
+        ASSERT_TRUE(wasm_runtime_call_wasm(exec_env, func_inst, 0, argv))
+            << c.name << ": " << wasm_runtime_get_exception(module_inst);
+        EXPECT_EQ(argv[0], c.result) << c.name;
+    }
+
+    wasm_runtime_destroy_exec_env(exec_env);
+    wasm_runtime_deinstantiate(module_inst);
+}

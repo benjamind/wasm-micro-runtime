@@ -282,12 +282,18 @@ typedef union WASMValue {
 typedef struct WASMStructNewInitValues {
     uint32 type_idx;
     uint32 count;
+    /* INIT_EXPR_TYPE_XXX of each field, needed to interpret fields[i].
+       Only set by the wasm loader. */
+    uint8 *field_kinds;
     WASMValue fields[1];
 } WASMStructNewInitValues;
 
 typedef struct WASMArrayNewInitValues {
     uint32 type_idx;
     uint32 length;
+    /* INIT_EXPR_TYPE_XXX of each element, as field_kinds above. array.new
+       has a single element, array.new_fixed has length elements. */
+    uint8 *elem_kinds;
     WASMValue elem_data[1];
 } WASMArrayNewInitValues;
 

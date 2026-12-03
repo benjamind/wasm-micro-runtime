@@ -1008,17 +1008,22 @@ check_global_init_expr(const WASMModule *module, uint32 global_index,
 }
 
 #if WASM_ENABLE_GC != 0
-/* Instantiate struct global variable recursively */
+static bool
+eval_gc_const_value(WASMModule *module, WASMModuleInstance *module_inst,
+                    const WASMGlobalInstance *globals, uint8 kind,
+                    const WASMValue *init, WASMValue *result, char *error_buf,
+                    uint32 error_buf_size);
+
 static WASMStructObjectRef
-instantiate_struct_global_recursive(WASMModule *module,
-                                    WASMModuleInstance *module_inst,
-                                    uint32 type_idx, uint8 flag,
-                                    WASMStructNewInitValues *init_values,
-                                    char *error_buf, uint32 error_buf_size)
+instantiate_const_struct(WASMModule *module, WASMModuleInstance *module_inst,
+                         const WASMGlobalInstance *globals, uint32 type_idx,
+                         const WASMStructNewInitValues *init_values,
+                         char *error_buf, uint32 error_buf_size)
 {
     WASMRttType *rtt_type;
     WASMStructObjectRef struct_obj;
     WASMStructType *struct_type;
+    uint32 field_idx;
 
     struct_type = (WASMStructType *)module->types[type_idx];
 
@@ -1035,100 +1040,40 @@ instantiate_struct_global_recursive(WASMModule *module,
         return NULL;
     }
 
-    if (flag == INIT_EXPR_TYPE_STRUCT_NEW) {
-        uint32 field_idx;
-        WASMRefTypeMap *ref_type_map = struct_type->ref_type_maps;
-
+    /* init_values is NULL for struct.new_default */
+    if (init_values) {
         bh_assert(init_values->count == struct_type->field_count);
 
         for (field_idx = 0; field_idx < init_values->count; field_idx++) {
-            uint8 field_type = struct_type->fields[field_idx].field_type;
-            WASMRefType *field_ref_type = NULL;
-            if (wasm_is_type_multi_byte_type(field_type)) {
-                field_ref_type = ref_type_map->ref_type;
-            }
+            WASMValue value;
 
-            if (wasm_reftype_is_subtype_of(field_type, field_ref_type,
-                                           REF_TYPE_STRUCTREF, NULL,
-                                           module->types, module->type_count)
-                || wasm_reftype_is_subtype_of(field_type, field_ref_type,
-                                              REF_TYPE_ARRAYREF, NULL,
-                                              module->types, module->type_count)
-                || wasm_reftype_is_subtype_of(
-                    field_type, field_ref_type, REF_TYPE_FUNCREF, NULL,
-                    module->types, module->type_count)) {
-                WASMType *wasm_type;
-                int32 heap_type =
-                    ref_type_map->ref_type->ref_ht_common.heap_type;
-                WASMValue *wasm_value = &init_values->fields[field_idx];
-                WASMValue field_value = { 0 };
-
-                bh_assert(heap_type >= 0);
-                wasm_type = module->types[heap_type];
-
-                bh_assert(wasm_type->type_flag == WASM_TYPE_STRUCT
-                          || wasm_type->type_flag == WASM_TYPE_ARRAY
-                          || wasm_type->type_flag == WASM_TYPE_FUNC);
-
-                if (wasm_type->type_flag == WASM_TYPE_STRUCT) {
-                    WASMStructNewInitValues *init_values1 =
-                        (WASMStructNewInitValues *)wasm_value->data;
-                    WASMStructObjectRef field =
-                        instantiate_struct_global_recursive(
-                            module, module_inst, heap_type,
-                            init_values1 ? INIT_EXPR_TYPE_STRUCT_NEW
-                                         : INIT_EXPR_TYPE_STRUCT_NEW_DEFAULT,
-                            init_values1, error_buf, error_buf_size);
-                    field_value.gc_obj = (WASMObjectRef)field;
-                    wasm_struct_obj_set_field(struct_obj, field_idx,
-                                              &field_value);
-                }
-                else if (wasm_type->type_flag == WASM_TYPE_ARRAY) {
-                    /* struct object's field is an array obj */
-                    set_error_buf(error_buf, error_buf_size,
-                                  "array as a field in struct object is "
-                                  "not supported in constant init expr");
-                    return NULL;
-                }
-                else if (wasm_type->type_flag == WASM_TYPE_FUNC) {
-                    WASMFuncObjectRef func_obj = NULL;
-                    /* UINT32_MAX indicates that it is a null reference */
-                    if (wasm_value->u32 != UINT32_MAX) {
-                        if (!(func_obj = wasm_create_func_obj(
-                                  module_inst, wasm_value->u32, false,
-                                  error_buf, error_buf_size))) {
-                            return NULL;
-                        }
-                    }
-                    field_value.gc_obj = (WASMObjectRef)func_obj;
-                    wasm_struct_obj_set_field(struct_obj, field_idx,
-                                              &field_value);
-                }
+            if (!eval_gc_const_value(
+                    module, module_inst, globals,
+                    init_values->field_kinds[field_idx],
+                    &init_values->fields[field_idx], &value, error_buf,
+                    error_buf_size)) {
+                return NULL;
             }
-            else {
-                wasm_struct_obj_set_field(struct_obj, field_idx,
-                                          &init_values->fields[field_idx]);
-            }
-            if (wasm_is_type_multi_byte_type(field_type)) {
-                ref_type_map++;
-            }
+            wasm_struct_obj_set_field(struct_obj, field_idx, &value);
         }
     }
 
     return struct_obj;
 }
 
+/* init_values is NULL for array.new_default */
 static WASMArrayObjectRef
-instantiate_array_global_recursive(WASMModule *module,
-                                   WASMModuleInstance *module_inst,
-                                   uint32 type_idx, uint8 flag, uint32 len,
-                                   WASMValue *array_init_value,
-                                   WASMArrayNewInitValues *init_values,
-                                   char *error_buf, uint32 error_buf_size)
+instantiate_const_array(WASMModule *module, WASMModuleInstance *module_inst,
+                        const WASMGlobalInstance *globals, uint8 kind,
+                        uint32 type_idx, uint32 len,
+                        const WASMArrayNewInitValues *init_values,
+                        char *error_buf, uint32 error_buf_size)
 {
     WASMRttType *rtt_type;
     WASMArrayObjectRef array_obj;
     WASMArrayType *array_type;
+    WASMValue value = { 0 };
+    uint32 elem_idx;
 
     array_type = (WASMArrayType *)module->types[type_idx];
 
@@ -1139,41 +1084,135 @@ instantiate_array_global_recursive(WASMModule *module,
         return NULL;
     }
 
-    if (!(array_obj =
-              wasm_array_obj_new_internal(module_inst->e->common.gc_heap_handle,
-                                          rtt_type, len, array_init_value))) {
+    /* array.new: the one operand is evaluated once and shared */
+    if (kind == INIT_EXPR_TYPE_ARRAY_NEW
+        && !eval_gc_const_value(module, module_inst, globals,
+                                init_values->elem_kinds[0],
+                                &init_values->elem_data[0], &value, error_buf,
+                                error_buf_size)) {
+        return NULL;
+    }
+
+    if (!(array_obj = wasm_array_obj_new_internal(
+              module_inst->e->common.gc_heap_handle, rtt_type, len, &value))) {
         set_error_buf(error_buf, error_buf_size, "create array object failed");
         return NULL;
     }
 
-    if (flag == INIT_EXPR_TYPE_ARRAY_NEW_FIXED) {
-        uint32 elem_idx;
-        uint8 elem_type = array_type->elem_type;
-        WASMRefType *elem_ref_type = array_type->elem_ref_type;
-
-        bh_assert(init_values);
-
-        if (wasm_reftype_is_subtype_of(elem_type, elem_ref_type,
-                                       REF_TYPE_STRUCTREF, NULL, module->types,
-                                       module->type_count)
-            || wasm_reftype_is_subtype_of(elem_type, elem_ref_type,
-                                          REF_TYPE_ARRAYREF, NULL,
-                                          module->types, module->type_count)
-            || wasm_reftype_is_subtype_of(elem_type, elem_ref_type,
-                                          REF_TYPE_FUNCREF, NULL, module->types,
-                                          module->type_count)) {
-            /* TODO */
-        }
-
+    if (kind == INIT_EXPR_TYPE_ARRAY_NEW_FIXED) {
         for (elem_idx = 0; elem_idx < len; elem_idx++) {
-            wasm_array_obj_set_elem(array_obj, elem_idx,
-                                    &init_values->elem_data[elem_idx]);
+            if (!eval_gc_const_value(module, module_inst, globals,
+                                     init_values->elem_kinds[elem_idx],
+                                     &init_values->elem_data[elem_idx], &value,
+                                     error_buf, error_buf_size)) {
+                return NULL;
+            }
+            wasm_array_obj_set_elem(array_obj, elem_idx, &value);
         }
     }
 
     return array_obj;
 }
-#endif
+
+/* Turn a loaded constant expression of the given INIT_EXPR_TYPE_XXX kind into
+   a value. The kind alone says how to read init: the type of the field or
+   element receiving it may be abstract. */
+static bool
+eval_gc_const_value(WASMModule *module, WASMModuleInstance *module_inst,
+                    const WASMGlobalInstance *globals, uint8 kind,
+                    const WASMValue *init, WASMValue *result, char *error_buf,
+                    uint32 error_buf_size)
+{
+    memset(result, 0, sizeof(WASMValue));
+
+    switch (kind) {
+        case INIT_EXPR_TYPE_STRUCT_NEW:
+        case INIT_EXPR_TYPE_STRUCT_NEW_DEFAULT:
+        {
+            const WASMStructNewInitValues *init_values = NULL;
+            uint32 type_idx = init->type_index;
+
+            if (kind == INIT_EXPR_TYPE_STRUCT_NEW) {
+                init_values = (const WASMStructNewInitValues *)init->data;
+                type_idx = init_values->type_idx;
+            }
+            result->gc_obj = (WASMObjectRef)instantiate_const_struct(
+                module, module_inst, globals, type_idx, init_values, error_buf,
+                error_buf_size);
+            return result->gc_obj != NULL;
+        }
+        case INIT_EXPR_TYPE_ARRAY_NEW:
+        case INIT_EXPR_TYPE_ARRAY_NEW_DEFAULT:
+        case INIT_EXPR_TYPE_ARRAY_NEW_FIXED:
+        {
+            const WASMArrayNewInitValues *init_values = NULL;
+            uint32 type_idx, len;
+
+            if (kind == INIT_EXPR_TYPE_ARRAY_NEW_DEFAULT) {
+                type_idx = init->array_new_default.type_index;
+                len = init->array_new_default.length;
+            }
+            else {
+                init_values = (const WASMArrayNewInitValues *)init->data;
+                type_idx = init_values->type_idx;
+                len = init_values->length;
+            }
+            result->gc_obj = (WASMObjectRef)instantiate_const_array(
+                module, module_inst, globals, kind, type_idx, len, init_values,
+                error_buf, error_buf_size);
+            return result->gc_obj != NULL;
+        }
+        case INIT_EXPR_TYPE_I31_NEW:
+            result->gc_obj = (WASMObjectRef)wasm_i31_obj_new(init->i32);
+            return true;
+        case INIT_EXPR_TYPE_FUNCREF_CONST:
+            if (!(result->gc_obj = (WASMObjectRef)wasm_create_func_obj(
+                      module_inst, init->ref_index, false, error_buf,
+                      error_buf_size))) {
+                return false;
+            }
+            return true;
+        case INIT_EXPR_TYPE_REFNULL_CONST:
+            result->gc_obj = NULL_REF;
+            return true;
+        case INIT_EXPR_TYPE_GET_GLOBAL:
+        {
+            uint32 idx = init->global_index;
+            uint32 import_count = module->import_global_count;
+
+            if (!check_global_init_expr(module, idx, error_buf,
+                                        error_buf_size)) {
+                return false;
+            }
+            /* ref.func and ref.null globals don't hold an object yet, so
+               evaluate their expression, following earlier globals only */
+            while (idx >= import_count) {
+                const InitializerExpression *expr =
+                    &module->globals[idx - import_count].init_expr;
+
+                if (expr->init_expr_type == INIT_EXPR_TYPE_GET_GLOBAL
+                    && expr->u.unary.v.global_index < idx) {
+                    idx = expr->u.unary.v.global_index;
+                    continue;
+                }
+                if (expr->init_expr_type == INIT_EXPR_TYPE_FUNCREF_CONST
+                    || expr->init_expr_type == INIT_EXPR_TYPE_REFNULL_CONST) {
+                    return eval_gc_const_value(
+                        module, module_inst, globals, expr->init_expr_type,
+                        &expr->u.unary.v, result, error_buf, error_buf_size);
+                }
+                break;
+            }
+            *result = globals[idx].initial_value;
+            return true;
+        }
+        default:
+            /* numeric constants */
+            *result = *init;
+            return true;
+    }
+}
+#endif /* end of WASM_ENABLE_GC != 0 */
 
 static bool
 get_init_value_recursive(WASMModule *module, InitializerExpression *expr,
@@ -1352,67 +1391,17 @@ globals_instantiate(WASMModule *module, WASMModuleInstance *module_inst,
 #if WASM_ENABLE_GC != 0
             case INIT_EXPR_TYPE_STRUCT_NEW:
             case INIT_EXPR_TYPE_STRUCT_NEW_DEFAULT:
-            {
-                WASMStructObjectRef struct_obj;
-                WASMStructNewInitValues *init_values = NULL;
-                uint32 type_idx;
-
-                if (flag == INIT_EXPR_TYPE_STRUCT_NEW) {
-                    init_values =
-                        (WASMStructNewInitValues *)init_expr->u.unary.v.data;
-                    type_idx = init_values->type_idx;
-                }
-                else {
-                    type_idx = init_expr->u.unary.v.type_index;
-                }
-
-                struct_obj = instantiate_struct_global_recursive(
-                    module, module_inst, type_idx, flag, init_values, error_buf,
-                    error_buf_size);
-                if (!struct_obj) {
-                    goto fail;
-                }
-
-                global->initial_value.gc_obj = (void *)struct_obj;
-                break;
-            }
             case INIT_EXPR_TYPE_ARRAY_NEW:
             case INIT_EXPR_TYPE_ARRAY_NEW_DEFAULT:
             case INIT_EXPR_TYPE_ARRAY_NEW_FIXED:
-            {
-                WASMArrayObjectRef array_obj;
-                WASMArrayNewInitValues *init_values = NULL;
-                WASMValue *array_init_value = NULL, empty_value = { 0 };
-                uint32 type_idx, len;
-
-                if (flag == INIT_EXPR_TYPE_ARRAY_NEW_DEFAULT) {
-                    type_idx =
-                        init_expr->u.unary.v.array_new_default.type_index;
-                    len = init_expr->u.unary.v.array_new_default.length;
-                    array_init_value = &empty_value;
-                }
-                else {
-                    init_values =
-                        (WASMArrayNewInitValues *)init_expr->u.unary.v.data;
-                    type_idx = init_values->type_idx;
-                    len = init_values->length;
-
-                    if (flag == INIT_EXPR_TYPE_ARRAY_NEW) {
-                        array_init_value = init_values->elem_data;
-                    }
-                }
-
-                array_obj = instantiate_array_global_recursive(
-                    module, module_inst, type_idx, flag, len, array_init_value,
-                    init_values, error_buf, error_buf_size);
-
-                global->initial_value.gc_obj = (void *)array_obj;
-                break;
-            }
             case INIT_EXPR_TYPE_I31_NEW:
             {
-                global->initial_value.gc_obj =
-                    (wasm_obj_t)wasm_i31_obj_new(init_expr->u.unary.v.i32);
+                if (!eval_gc_const_value(module, module_inst, globals, flag,
+                                         &init_expr->u.unary.v,
+                                         &global->initial_value, error_buf,
+                                         error_buf_size)) {
+                    goto fail;
+                }
                 break;
             }
 #endif /* end of WASM_ENABLE_GC != 0 */
@@ -3142,125 +3131,19 @@ wasm_instantiate(WASMModule *module, WASMModuleInstance *parent,
                 }
                 case INIT_EXPR_TYPE_STRUCT_NEW:
                 case INIT_EXPR_TYPE_STRUCT_NEW_DEFAULT:
-                {
-                    WASMRttType *rtt_type;
-                    WASMStructObjectRef struct_obj;
-                    WASMStructType *struct_type;
-                    WASMStructNewInitValues *init_values = NULL;
-                    uint32 type_idx;
-
-                    if (flag == INIT_EXPR_TYPE_STRUCT_NEW) {
-                        init_values = (WASMStructNewInitValues *)
-                                          init_expr->u.unary.v.data;
-                        type_idx = init_values->type_idx;
-                    }
-                    else {
-                        type_idx = init_expr->u.unary.v.type_index;
-                    }
-
-                    struct_type = (WASMStructType *)module->types[type_idx];
-
-                    if (!(rtt_type = wasm_rtt_type_new(
-                              (WASMType *)struct_type, type_idx,
-                              module->rtt_types, module->type_count,
-                              &module->rtt_type_lock))) {
-                        set_error_buf(error_buf, error_buf_size,
-                                      "create rtt object failed");
-                        goto fail;
-                    }
-
-                    if (!(struct_obj = wasm_struct_obj_new_internal(
-                              module_inst->e->common.gc_heap_handle,
-                              rtt_type))) {
-                        set_error_buf(error_buf, error_buf_size,
-                                      "create struct object failed");
-                        goto fail;
-                    }
-
-                    if (flag == INIT_EXPR_TYPE_STRUCT_NEW) {
-                        uint32 field_idx;
-
-                        bh_assert(init_values->count
-                                  == struct_type->field_count);
-
-                        for (field_idx = 0; field_idx < init_values->count;
-                             field_idx++) {
-                            wasm_struct_obj_set_field(
-                                struct_obj, field_idx,
-                                &init_values->fields[field_idx]);
-                        }
-                    }
-
-                    ref = struct_obj;
-                    break;
-                }
                 case INIT_EXPR_TYPE_ARRAY_NEW:
                 case INIT_EXPR_TYPE_ARRAY_NEW_DEFAULT:
                 case INIT_EXPR_TYPE_ARRAY_NEW_FIXED:
-                {
-                    WASMRttType *rtt_type;
-                    WASMArrayObjectRef array_obj;
-                    WASMArrayType *array_type;
-                    WASMArrayNewInitValues *init_values = NULL;
-                    WASMValue *arr_init_val = NULL, empty_val = { 0 };
-                    uint32 type_idx, len;
-
-                    if (flag == INIT_EXPR_TYPE_ARRAY_NEW_DEFAULT) {
-                        type_idx =
-                            init_expr->u.unary.v.array_new_default.type_index;
-                        len = init_expr->u.unary.v.array_new_default.length;
-                        arr_init_val = &empty_val;
-                    }
-                    else {
-                        init_values =
-                            (WASMArrayNewInitValues *)init_expr->u.unary.v.data;
-                        type_idx = init_values->type_idx;
-                        len = init_values->length;
-
-                        if (flag == INIT_EXPR_TYPE_ARRAY_NEW_FIXED) {
-                            arr_init_val = init_values->elem_data;
-                        }
-                    }
-
-                    array_type = (WASMArrayType *)module->types[type_idx];
-
-                    if (!(rtt_type = wasm_rtt_type_new(
-                              (WASMType *)array_type, type_idx,
-                              module->rtt_types, module->type_count,
-                              &module->rtt_type_lock))) {
-                        set_error_buf(error_buf, error_buf_size,
-                                      "create rtt object failed");
-                        goto fail;
-                    }
-
-                    if (!(array_obj = wasm_array_obj_new_internal(
-                              module_inst->e->common.gc_heap_handle, rtt_type,
-                              len, arr_init_val))) {
-                        set_error_buf(error_buf, error_buf_size,
-                                      "create array object failed");
-                        goto fail;
-                    }
-
-                    if (flag == INIT_EXPR_TYPE_ARRAY_NEW_FIXED) {
-                        uint32 elem_idx;
-
-                        bh_assert(init_values);
-
-                        for (elem_idx = 0; elem_idx < len; elem_idx++) {
-                            wasm_array_obj_set_elem(
-                                array_obj, elem_idx,
-                                &init_values->elem_data[elem_idx]);
-                        }
-                    }
-
-                    ref = array_obj;
-
-                    break;
-                }
                 case INIT_EXPR_TYPE_I31_NEW:
                 {
-                    ref =
-                        (wasm_obj_t)wasm_i31_obj_new(init_expr->u.unary.v.i32);
+                    WASMValue value;
+
+                    if (!eval_gc_const_value(module, module_inst, globals, flag,
+                                             &init_expr->u.unary.v, &value,
+                                             error_buf, error_buf_size)) {
+                        goto fail;
+                    }
+                    ref = value.gc_obj;
                     break;
                 }
 #endif /* end of WASM_ENABLE_GC != 0 */
