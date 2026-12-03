@@ -1,0 +1,81 @@
+diff --git a/test/core/exceptions/tag.wast b/test/core/exceptions/tag.wast
+index aa63e48bb..3c10e32a4 100644
+--- a/test/core/exceptions/tag.wast
++++ b/test/core/exceptions/tag.wast
+@@ -10,10 +10,13 @@
+ 
+ (register "test")
+ 
++;; FIXME: needs WAMR_BUILD_MULTI_MODULE to resolve imports from registered modules
++(;
+ (module
+   (tag $t0 (import "test" "t2") (param i32))
+   (import "test" "t3" (tag $t1 (param i32 f32)))
+ )
++;)
+ 
+ (assert_invalid
+   (module (tag (result i32)))
+diff --git a/test/core/exceptions/try_table.wast b/test/core/exceptions/try_table.wast
+index a6183366f..47330c476 100644
+--- a/test/core/exceptions/try_table.wast
++++ b/test/core/exceptions/try_table.wast
+@@ -8,9 +8,12 @@
+ (register "test")
+ 
+ (module
++  ;; FIXME: needs WAMR_BUILD_MULTI_MODULE to resolve imports from registered modules
++  (;
+   (tag $imported-e0 (import "test" "e0"))
+   (tag $imported-e0-alias (import "test" "e0"))
+   (func $imported-throw (import "test" "throw"))
++  ;)
+   (tag $e0)
+   (tag $e1)
+   (tag $e2)
+@@ -202,6 +205,8 @@
+     )
+   )
+ 
++  ;; FIXME: needs WAMR_BUILD_MULTI_MODULE to resolve imports from registered modules
++  (;
+   (func (export "catch-imported") (result i32)
+     (block $h
+       (try_table (result i32) (catch $imported-e0 $h)
+@@ -221,6 +226,7 @@
+     )
+     (i32.const 2)
+   )
++  ;)
+ 
+   (func (export "catchless-try") (param i32) (result i32)
+     (block $h
+@@ -408,8 +414,11 @@
+ 
+ (assert_return (invoke "catch-param-i32" (i32.const 5)) (i32.const 5))
+ 
++;; FIXME: needs WAMR_BUILD_MULTI_MODULE to resolve imports from registered modules
++(;
+ (assert_return (invoke "catch-imported") (i32.const 2))
+ (assert_return (invoke "catch-imported-alias") (i32.const 2))
++;)
+ 
+ (assert_return (invoke "catchless-try" (i32.const 0)) (i32.const 0))
+ (assert_return (invoke "catchless-try" (i32.const 1)) (i32.const 1))
+@@ -430,6 +439,8 @@
+ (assert_exception (invoke "break-try-catch-uncaught"))
+ (assert_return (invoke "return-try-catch") (i32.const 7))
+ 
++;; FIXME: needs WAMR_BUILD_MULTI_MODULE to resolve imports from registered modules
++(;
+ (module
+   (func $imported-throw (import "test" "throw"))
+   (tag $e0)
+@@ -453,6 +464,7 @@
+ )
+ 
+ (assert_return (invoke "imported-mismatch") (i32.const 3))
++;)
+ 
+ (assert_malformed
+   (module quote "(module (func (catch_all)))")

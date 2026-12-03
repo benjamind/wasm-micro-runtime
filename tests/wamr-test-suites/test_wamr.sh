@@ -631,6 +631,10 @@ function spec_test()
             # comment out the cases that need GC
             git apply --ignore-whitespace ../../spec-test-script/exception_handling_spec.patch || exit 1
         fi
+        if [[ ${ENABLE_MULTI_MODULE} == 0 ]]; then
+            # comment out the cases that import from registered modules
+            git apply --ignore-whitespace ../../spec-test-script/exception_handling_spec_no_multi_module.patch || exit 1
+        fi
     elif [ ${ENABLE_EH} == 1 ]; then
         echo "checkout exception-handling test cases"
 
