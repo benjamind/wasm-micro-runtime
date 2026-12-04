@@ -90,9 +90,41 @@ TEST_F(WasmGCTest, Test_app1)
 
 TEST_F(WasmGCTest, Test_nested_struct)
 {
-    //FIXME: Revert the change when anyref support is added
-    ASSERT_FALSE(load_wasm_file("nested_struct_field_any.wasm"));
-    ASSERT_FALSE(load_wasm_file("nested_array_elem_any.wasm"));
+    /* nested constant values stored in anyref fields and elements */
+    const struct {
+        const char *file;
+        const char *name;
+        uint32 result;
+    } cases[] = {
+        { "nested_struct_field_any.wasm", "get_field1", 10 },
+        { "nested_struct_field_any.wasm", "get_field2_field1", 20 },
+        { "nested_struct_field_any.wasm", "get_field2_field2_field1", 0 },
+        { "nested_array_elem_any.wasm", "get_elem0", 10 },
+        { "nested_array_elem_any.wasm", "get_elem1_elem0", 20 },
+    };
+
+    for (const auto &c : cases) {
+        uint32 argv[1] = { 0xdeadbeef };
+
+        ASSERT_TRUE(load_wasm_file(c.file)) << error_buf;
+        module_inst = wasm_runtime_instantiate(module, 8192, 8192, error_buf,
+                                               sizeof(error_buf));
+        ASSERT_NE(module_inst, nullptr) << error_buf;
+        exec_env = wasm_runtime_create_exec_env(module_inst, 8192);
+        ASSERT_NE(exec_env, nullptr);
+        func_inst = wasm_runtime_lookup_function(module_inst, c.name);
+        ASSERT_NE(func_inst, nullptr) << c.name;
+        ASSERT_TRUE(wasm_runtime_call_wasm(exec_env, func_inst, 0, argv))
+            << c.name << ": " << wasm_runtime_get_exception(module_inst);
+        EXPECT_EQ(argv[0], c.result) << c.name;
+
+        wasm_runtime_destroy_exec_env(exec_env);
+        wasm_runtime_deinstantiate(module_inst);
+        wasm_runtime_unload(module);
+    }
+    exec_env = NULL;
+    module_inst = NULL;
+    module = NULL;
 }
 
 TEST_F(WasmGCTest, Test_get_table_func_inst_funcref_table)

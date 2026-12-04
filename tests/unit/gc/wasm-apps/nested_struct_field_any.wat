@@ -25,7 +25,7 @@
   ;; assert_return(invoke "get_field2_field1"), 20)
   (func (export "get_field2_field1") (result i32)
     (struct.get $struct_type 0
-      (ref.cast structref
+      (ref.cast (ref null $struct_type)
         (struct.get $struct_type 1 (global.get $g_struct))
       )
     )
@@ -34,7 +34,7 @@
   ;; assert_return(invoke "get_field2_field2"), struct.new_default $struct_type ...)
   (func (export "get_field2_field2") (result anyref)
     (struct.get $struct_type 1
-      (ref.cast structref
+      (ref.cast (ref null $struct_type)
         (struct.get $struct_type 1 (global.get $g_struct))
       )
     )
@@ -43,9 +43,9 @@
   ;; assert_return(invoke "get_field2_field2_field1"), 0)
   (func (export "get_field2_field2_field1") (result i32)
     (struct.get $struct_type 0
-      (ref.cast structref
+      (ref.cast (ref null $struct_type)
         (struct.get $struct_type 1
-          (ref.cast structref
+          (ref.cast (ref null $struct_type)
             (struct.get $struct_type 1 (global.get $g_struct))
           )
         )
